@@ -1,0 +1,21 @@
+{
+  "textures": {},
+  "models": {
+    "weapon_ar": "models/weapon_ar_r99.glb",
+    "weapon_smg": "models/weapon_smg_nemesis.glb",
+    "weapon_shotgun": "models/weapon_shotgun.glb",
+    "weapon_sniper": "models/weapon_sniper.glb",
+    "weapon_knife": "models/weapon_knife.glb",
+    "weapon_knife2": "models/weapon_knife2.glb",
+    "weapon_laser": "models/weapon_laser_w.glb"
+  },
+  "audio": {
+    "quick_melee": "./assets/audio/melee_stick.mp3",
+    "bat_melee": "./assets/audio/melee_elbow.mp3",
+    "laser_shot": "./assets/audio/laser_shot.mp3",
+    "laser_charge": "./assets/audio/laser_charge.mp3",
+    "laser_reload": "./assets/audio/laser_reload.mp3",
+    "laser_reload_empty": "./assets/audio/laser_reload_empty.mp3",
+    "laser_fire": "./assets/audio/laser_fire.mp3"
+  }
+}

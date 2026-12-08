@@ -1,14 +1,31 @@
 # NEON//DIVE
 
-赛博朋克风格的高机动 FPS Demo，Windows x64 免安装。
+借助 deepseekv4.1flash 实现的网页版 apex
 
-跑墙、蹬墙跳、TAP-STRAFE 与滑铲延续同一套高机动移动系统；钩索与穿越门两套战术技能，上高楼、翻掩体、穿墙都靠它。
+## 怎么玩
 
-## 下载
+**网页版（推荐）**
 
-[Windows x64 免安装版（GitHub Releases）](../../releases/latest)
+克隆仓库后直接起服务：
 
-下载后解压，运行 `NEON DIVE.exe`，不需要把 exe 单独拖出文件夹。
+```bash
+node server.mjs
+```
+
+浏览器打开 `http://127.0.0.1:5180/` 就是单机版。要联机加口令：
+
+```bash
+MP_PASSWORD=你的口令 PORT=5180 node server.mjs
+```
+
+```
+http://服务器:5180/?mp=1&k=你的口令     城市
+http://服务器:5180/?mp=2&k=你的口令     竞技场
+```
+
+**桌面版（Windows x64 免安装）**
+
+[GitHub Releases](../../releases/latest) 里下载解压，运行 `NEON DIVE.exe`，不需要把 exe 单独拖出文件夹。
 
 首次运行可能触发 Windows SmartScreen，因为未签名，选择「更多信息」→「仍要运行」。
 

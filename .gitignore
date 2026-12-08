@@ -2,10 +2,6 @@
 node_modules/
 package-lock.json
 
-# 游戏资源：92 MB 的武器模型和贴图，不进仓库
-# 需要时从发布包获取，或自行准备后放进 assets/
-assets/
-
 # 本地运行时产物
 *.log
 /tmp/

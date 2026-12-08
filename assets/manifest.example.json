@@ -1,0 +1,16 @@
+{
+  "_comment": "把本文件复制为 assets/manifest.json 并按需改路径，运行时即接管程序化资产。路径相对 assets/。",
+  "textures": {
+    "building": "tex/building_facade.png",
+    "ground": "tex/ground_wet.png"
+  },
+  "models": {
+    "weapon_ar": "models/weapon_ar.glb",
+    "weapon_smg": "models/weapon_smg.glb",
+    "character_grunt": "models/character_grunt.glb"
+  },
+  "audio": {
+    "shot_ar": "audio/shot_ar.ogg",
+    "shot_smg": "audio/shot_smg.ogg"
+  }
+}
