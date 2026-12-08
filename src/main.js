@@ -325,10 +325,14 @@ function pressAction(action) {
     case 'crouch': setCrouchPressed(); break;
     case 'sprint':
       // 狙击枪开镜时 Shift 用于倍率切换，不触发冲刺
-      if (weapons && weapons.current === 'sniper' && weapons.adsT > 0.5) break;
+      if (weapons && weapons.def && weapons.def.adsFov2 != null && weapons.adsT > 0.5) break;
       input.sprintHeld = true; break;
     case 'scopeZoom':
-      if (weapons && weapons.current === 'sniper' && weapons.adsT > 0.5) input.zoomPressed = true;
+      // 用 adsFov2 判断而不是写死武器 id：Kraber(sniper) 和 Charge Rifle(laser)
+      // 共用两档镜，之前只放行 sniper，laser 按 LShift 完全没反应。
+      if (weapons && weapons.def && weapons.def.adsFov2 != null && weapons.adsT > 0.5) {
+        input.zoomPressed = true;
+      }
       break;
     case 'reload':
       if (weapons && weapons.def && weapons.def.kind === 'melee') weapons.twirl();

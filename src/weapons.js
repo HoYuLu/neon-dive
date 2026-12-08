@@ -1037,6 +1037,9 @@ export class WeaponSystem {
     this.holsterTimer[id] = 0;
     this._tune = null;        // 切枪清空调参覆盖，回落到该枪的 POSE
     this._tuneHip = null;
+    // 两档镜记忆按枪各自独立：Kraber 开在二段时切到 Charge Rifle，
+    // 后者不该直接继承二段（反过来也一样）。同枪切回来仍保留上次倍率。
+    this.scopeZoom = 0;
     this.reloading = 0;
     this.spread = this.def.hipSpread;
     this.magDamage = 0;
