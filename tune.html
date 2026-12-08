@@ -1,0 +1,176 @@
+<!doctype html>
+<html lang="zh"><head><meta charset="utf-8"><title>NEON//DIVE 构图调参</title>
+<style>
+body{margin:0;background:#0b1016;color:#cfe6ff;font:12px/1.5 ui-monospace,monospace}
+#wrap{display:flex;height:100vh}
+#view{flex:1;position:relative;border-right:1px solid #1d3448}
+iframe{border:0;width:100%;height:100%}
+#panel{width:400px;padding:12px;overflow:auto}
+h3{margin:12px 0 6px;font-size:11px;letter-spacing:2px}
+.ads h3{color:#54d9ff}.hip h3{color:#ffb74d}
+label{display:flex;align-items:center;gap:6px;margin:3px 0}
+label span{width:52px;color:#8fb4cf}
+input[type=range]{flex:1;min-width:0}
+input[type=number]{width:72px;background:#08131b;color:#ffd97a;border:1px solid #1d3448;padding:2px 4px;font:11px monospace}
+button{margin:10px 0;width:100%;padding:8px;background:#12354a;color:#9fe4ff;border:1px solid #2a6c8f;cursor:pointer}
+#out{width:100%;height:150px;background:#08131b;color:#8fe;border:1px solid #1d3448;font:11px monospace}
+</style></head><body>
+<div id="wrap">
+  <div id="view"><iframe id="f" src="/?shot=1&noauto=1"></iframe></div>
+  <div id="panel">
+    <button id="wpn" style="background:#123a2a;border-color:#2a8f5a;color:#8fe4a8">当前武器：R-99　→　点击切到复仇女神</button>
+    <button id="toggle">当前预览：腰射 HIP　→　点击切到开镜</button>
+    <div class="ads" id="adsGroup">
+      <h3 id="adsTitle">ADS 开镜</h3>
+      <div id="adsRows"></div>
+    </div>
+    <div class="hip" id="hipGroup">
+      <h3 id="hipTitle">HIP 腰射</h3>
+      <div id="hipRows"></div>
+    </div>
+    <button id="copy">复制参数</button>
+    <button id="sync">同步当前武器参数</button>
+    <textarea id="out" readonly></textarea>
+  </div>
+</div>
+<script>
+const f = document.getElementById('f');
+const DEF = {
+  ads: { x: 0, y: -0.43, z: -0.70, sc: 1.45, rx: -84, ry: -180, rz: 0 },
+  hip: { x: 0.16, y: -0.23, z: -0.52, sc: 0.62, rx: 9, ry: 189, rz: 19 },
+};
+const SPEC = {
+  x:  [-1.5, 1.5, 0.001], y: [-1.5, 1.0, 0.001], z: [-1.5, 0.2, 0.001],
+  sc: [0.2, 4, 0.01],
+  rx: [-360, 360, 0.1], ry: [-360, 360, 0.1], rz: [-360, 360, 0.1],
+};
+const keys = Object.keys(SPEC);
+function build(group) {
+  const box = document.getElementById(group + 'Rows');
+  keys.forEach(k => {
+    const [lo, hi, st] = SPEC[k];
+    const lab = document.createElement('label');
+    lab.innerHTML = `<span>${k}</span>
+      <input id="${group}_${k}" type="range" min="${lo}" max="${hi}" step="${st}" value="${DEF[group][k]}">
+      <input id="${group}_${k}_n" type="number" min="${lo}" max="${hi}" step="${st}" value="${DEF[group][k]}">`;
+    box.appendChild(lab);
+    const r = lab.querySelector(`input[type=range]`);
+    const n = lab.querySelector(`input[type=number]`);
+    r.addEventListener('input', () => { n.value = r.value; push(); });
+    n.addEventListener('input', () => { const v = parseFloat(n.value); if (Number.isFinite(v)) { r.value = v; push(); } });
+    n.addEventListener('focus', () => n.select());
+    n.addEventListener('change', () => { n.value = r.value; push(); });
+  });
+}
+build('ads'); build('hip');
+
+function read(group) {
+  const o = {};
+  keys.forEach(k => { o[k] = parseFloat(document.getElementById(`${group}_${k}`).value); });
+  return o;
+}
+function setVal(group, key, v) {
+  const r = document.getElementById(`${group}_${key}`);
+  const n = document.getElementById(`${group}_${key}_n`);
+  if (!r) return;
+  r.value = v;
+  if (n && document.activeElement !== n) n.value = v;
+}
+function syncFromGame() {
+  const d = f.contentWindow.__demo;
+  if (!d || !d.POSE || !d.weapons) return;
+  const p = d.POSE[d.weapons.current] || d.POSE.ar;
+  if (!p) return;
+  const [hs, hp, hr] = p.hip;
+  setVal('hip','x',hp[0]); setVal('hip','y',hp[1]); setVal('hip','z',hp[2]);
+  setVal('hip','sc',hs); setVal('hip','rx',hr[0]); setVal('hip','ry',hr[1]); setVal('hip','rz',hr[2]);
+  const [as, ap, ar] = p.ads;
+  setVal('ads','x',ap[0]); setVal('ads','y',ap[1]); setVal('ads','z',ap[2]);
+  setVal('ads','sc',as); setVal('ads','rx',ar[0]); setVal('ads','ry',ar[1]); setVal('ads','rz',ar[2]);
+}
+function push() {
+  const d = f.contentWindow.__demo;
+  const w = d && d.weapons;
+  if (!w) return;
+  // 切枪后先把滑杆同步成该枪自己的 POSE，避免把上一把枪的参数套到新枪上
+  if (lastCurrent !== w.current) {
+    lastCurrent = w.current;
+    syncFromGame();
+    return;
+  }
+  const a = read('ads'), h = read('hip');
+  w._tune = {
+    pos: [a.x, a.y, a.z], scale: a.sc,
+    rot: [a.rx * Math.PI / 180, a.ry * Math.PI / 180, a.rz * Math.PI / 180],
+  };
+  w._tuneHip = {
+    pos: [h.x, h.y, h.z], scale: h.sc,
+    rot: [h.rx * Math.PI / 180, h.ry * Math.PI / 180, h.rz * Math.PI / 180],
+  };
+}
+let lastCurrent = null;
+let adsOn = false;
+// 不等固定时长：素材（GLB 枪模）要几秒才解包完，之前 2.6s 就同步，
+// 那时 __demo.POSE 还是程序化占位枪的值，滑块全是默认值。
+// 这里轮询到模型真的解包（weapons.models[current].userData.isUnpacked）再同步。
+(function waitReady(tries = 0) {
+  const d = f.contentWindow.__demo;
+  const w = d && d.weapons;
+  const m = w && w.currentModel;
+  const ready = !!(m && m.userData && m.userData.isUnpacked);
+  if (ready) { syncFromGame(); return; }
+  if (tries > 120) { syncFromGame(); return; }   // 约 12 秒放弃，退回旧行为
+  setTimeout(() => waitReady(tries + 1), 100);
+})();
+const WPN = [
+  { id: 'ar', label: 'R-99' },
+  { id: 'smg', label: '复仇女神' },
+  { id: 'shotgun', label: 'PEACEKEEPER' },
+  { id: 'sniper', label: 'KRABER' },
+  { id: 'laser', label: 'CHARGERIFLE' },
+  { id: 'knife', label: '传家宝' },
+];
+let wi = 0;
+let wpn = WPN[wi].id;
+const wBtn = document.getElementById('wpn');
+wBtn.onclick = () => {
+  wi = (wi + 1) % WPN.length;
+  wpn = WPN[wi].id;
+  const next = WPN[(wi + 1) % WPN.length].label;
+  wBtn.textContent = `当前武器：${WPN[wi].label}　→　点击切${next}`;
+  f.src = `/?shot=1&noauto=1&w=${wpn}${adsOn ? '&ads=1' : ''}`;
+};
+const tgl = document.getElementById('toggle');
+tgl.onclick = () => {
+  adsOn = !adsOn;
+  tgl.textContent = adsOn
+    ? '当前预览：开镜 ADS　→　点击切到腰射'
+    : '当前预览：腰射 HIP　→　点击切到开镜';
+  tgl.style.background = adsOn ? '#0d3a52' : '#3a2a12';
+  tgl.style.color = adsOn ? '#7fe4ff' : '#ffc06a';
+  f.src = `/?shot=1&noauto=1&w=${wpn}${adsOn ? '&ads=1' : ''}`;
+};
+document.getElementById('copy').onclick = () => {
+  const a = read('ads'), h = read('hip');
+  const txt =
+`ADS_POS = [${a.x}, ${a.y}, ${a.z}]
+ADS_SCALE = ${a.sc}
+ADS_ROT = [${a.rx}, ${a.ry}, ${a.rz}]  // 度
+
+HIP_POS = [${h.x}, ${h.y}, ${h.z}]
+HIP_SCALE = ${h.sc}
+HIP_ROT = [${h.rx}, ${h.ry}, ${h.rz}]  // 度`;
+  document.getElementById('out').value = txt;
+  navigator.clipboard.writeText(txt);
+};
+document.getElementById('sync').onclick = () => {
+  syncFromGame();
+  lastCurrent = f.contentWindow.__demo && f.contentWindow.__demo.weapons
+    ? f.contentWindow.__demo.weapons.current : null;
+  push();
+};
+setInterval(push, 300);
+f.onload = () => {
+  [600, 1200, 2000, 3000, 5000].forEach((ms) => setTimeout(() => { syncFromGame(); push(); }, ms));
+};
+</script></body></html>

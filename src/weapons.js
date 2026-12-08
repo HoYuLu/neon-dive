@@ -2938,7 +2938,10 @@ export class WeaponSystem {
     const r = root.rotation;
     const badScale = !Number.isFinite(s) || s < 0.05 || s > 8;
     const badPos = !Number.isFinite(p.x) || !Number.isFinite(p.y) || !Number.isFinite(p.z);
-    const badRot = !Number.isFinite(r.x) || !Number.isFinite(r.y) || !Number.isFinite(r.z);
+    // 除了 NaN，还要兜住「有限但离谱」的角度：检视动画残留能到 ±0.5 rad（28°），
+    // 表现为枪歪着占半屏。正常叠加只有 sway/跑墙的几度，超过 0.25 rad 就是残留。
+    const badRot = !Number.isFinite(r.x) || !Number.isFinite(r.y) || !Number.isFinite(r.z)
+      || Math.abs(r.x) > 0.25 || Math.abs(r.z) > 0.25;
     if (!badScale && !badPos && !badRot) return;
 
     if (badScale) root.scale.setScalar(0.62);
@@ -3328,9 +3331,18 @@ export class WeaponSystem {
       const rotTargetX = reloadRot + this.swayY * 1.4 * lerp(1, 0.05, adsEase) + mvRotX;
       const rotTargetY = this.swayX * 2.2 * lerp(1, 0.05, adsEase) + stateRotZ * 0.4 + mvRotY;
       const rotTargetZ = lerp(stateRotZ, 0, adsEase) + reloadRot * 0.4 + mvRotZ;
+      // 检视/转刀用 rotation.set 直接覆盖，中途被打断（打开设置面板、切枪、
+      // 指针锁丢失）时不会走归一化分支，rotation 就停在一个斜角上 ——
+      // 表现是「枪歪了、占屏变大」，而且 damp 的目标是 0，它自己回不来。
+      // 开镜且没有任何招式在播时，这里直接归位。
+      const noAction = !mv && !draw && !this.meleeAnim && !this.meleePose;
+      if (adsEase > 0.9 && noAction) {
+        this.viewModelRoot.rotation.set(0, 0, 0);
+      } else {
       this.viewModelRoot.rotation.x = damp(this.viewModelRoot.rotation.x, rotTargetX, mv ? 34 : 18, dt);
       this.viewModelRoot.rotation.y = damp(this.viewModelRoot.rotation.y, rotTargetY, mv ? 34 : 18, dt);
       this.viewModelRoot.rotation.z = damp(this.viewModelRoot.rotation.z, rotTargetZ, mv ? 34 : 16, dt);
+      }
     }
 
     // 检视 / 转刀 动作叠加到枪模

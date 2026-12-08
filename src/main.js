@@ -531,6 +531,13 @@ async function startGame() {
 
 startBtn.addEventListener('click', startGame);
 
+// ?shot 模式（tune.html 的调参 iframe）：自动进入，否则外部读不到 __demo.POSE
+if (AUTOSHOT) {
+  setTimeout(() => {
+    try { if (!started) startGame(); } catch (e) { console.warn('[tune] 自动开始失败', e); }
+  }, 120);
+}
+
 // 切屏 / 最小化：挂起音频并重置帧计时，避免回来后 dt 巨大导致物理爆炸卡死
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) {
