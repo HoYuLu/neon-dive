@@ -49,9 +49,25 @@
   - 建筑顶部平面（朝上的屋顶）不挂线
 - 2 格充能，每格 15s；场上最多 6 对门，每对存在 30s
 
+## 联机
+
+除单机外还有浏览器联机版（Node 服务端 + WebSocket），源码就在本仓库：
+
+```bash
+node server.mjs                                        # 单机
+MP_PASSWORD=口令 PORT=5180 node server.mjs              # 联机
+```
+
+```
+http://服务器:5180/?mp=1&k=口令     城市
+http://服务器:5180/?mp=2&k=口令     竞技场
+```
+
+开发与部署细节见 [DEVELOPMENT.md](DEVELOPMENT.md) 和 [DEPLOY.md](DEPLOY.md)。
+
 ## 说明
 
-- 单人练习 Demo，无联网、无匹配
 - 游戏内部分美术与音频素材来自网络，仅供学习交流，版权归原作者所有
-- 仅支持 Windows x64
+- 桌面版仅支持 Windows x64；网页版需要支持 WebGL2 的现代浏览器
 - 免安装版为压缩包，解压即玩；请保持整个目录结构
+- 仓库不含 `assets/`（约 92 MB 的模型与贴图），网页版需要它才能显示完整枪模

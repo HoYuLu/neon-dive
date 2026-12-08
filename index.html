@@ -1,0 +1,789 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<script>
+// 启动期错误兜底：ES module 的 import 失败会静默中断整个 main.js，
+// 页面只剩静态 HTML。这里把任何错误直接画到屏幕上，避免"看起来加载了但没反应"。
+(function () {
+  var lines = [];
+  function show(msg) {
+    lines.push(msg);
+    if (lines.length > 6) lines.shift();
+    var d = document.getElementById('__bootErr');
+    if (!d) {
+      d = document.createElement('div');
+      d.id = '__bootErr';
+      d.style.cssText = 'position:fixed;left:8px;top:8px;z-index:2147483647;max-width:62vw;'
+        + 'font:12px/1.55 ui-monospace,Menlo,monospace;color:#ffb3be;background:rgba(22,0,8,.94);'
+        + 'padding:8px 10px;border:1px solid rgba(255,90,114,.7);border-radius:5px;white-space:pre-wrap';
+      (document.body || document.documentElement).appendChild(d);
+    }
+    d.textContent = lines.join('\n');
+  }
+  window.addEventListener('error', function (e) {
+    var t = e && e.target;
+    if (t && t.tagName && (t.tagName === 'SCRIPT' || t.tagName === 'LINK')) {
+      show('资源加载失败: ' + (t.src || t.href));
+      return;
+    }
+    show('ERR: ' + (e.message || e) + (e.filename ? ' @ ' + e.filename + ':' + e.lineno : ''));
+  }, true);
+  window.addEventListener('unhandledrejection', function (e) {
+    var r = e && e.reason;
+    show('PROMISE: ' + (r && r.message ? r.message : String(r)));
+  });
+  // main.js 执行到脚本末尾会置 __bootOk。3 秒还没置，说明模块根本没跑起来
+  // （import 失败不会触发 error 事件的情况，比如 MIME/网络层静默失败）。
+  setTimeout(function () {
+    if (!window.__bootOk) show('main.js 未执行（超时 3s）· 检查控制台 Console 的具体报错');
+  }, 3000);
+})();
+</script>
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<title>NEON//DIVE</title>
+<link rel="icon" type="image/png" sizes="32x32" href="./assets/icon/icon-32.png" />
+<link rel="icon" type="image/png" sizes="16x16" href="./assets/icon/icon-16.png" />
+<link rel="apple-touch-icon" href="./assets/icon/icon-256.png" />
+<style>
+  :root {
+    --cy: #21e6ff;
+    --mg: #ff2a9d;
+    --am: #ffae2b;
+    --vi: #8a5cff;
+    --bg: #05030f;
+    --font: "Bahnschrift", "DIN Alternate", "Consolas", "Noto Sans SC", "Microsoft YaHei", monospace;
+  }
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden;
+    overscroll-behavior: none; touch-action: none;
+    background: var(--bg); color: #dff7ff; font-family: var(--font);
+    -webkit-user-select: none; user-select: none; cursor: default;
+  }
+  #gl { position: fixed; inset: 0; width: 100%; height: 100%; display: block; }
+  #hud { position: fixed; inset: 0; pointer-events: none; overflow: hidden; }
+
+  /* ---------- 全局覆盖层 ---------- */
+  .scanlines {
+    position: fixed; inset: 0; pointer-events: none; z-index: 40;
+    background: repeating-linear-gradient(
+      to bottom, rgba(120,220,255,0.045) 0px, rgba(120,220,255,0.045) 1px,
+      transparent 1px, transparent 3px);
+    mix-blend-mode: overlay;
+  }
+  .vignette {
+    position: fixed; inset: 0; pointer-events: none; z-index: 39;
+    background: radial-gradient(ellipse at 50% 50%, transparent 45%, rgba(2,0,8,0.72) 100%);
+  }
+  #damage {
+    position: fixed; inset: 0; pointer-events: none; z-index: 38; opacity: 0;
+    background: radial-gradient(ellipse at 50% 50%, transparent 38%, rgba(255,20,70,0.55) 100%);
+    transition: opacity .18s linear;
+  }
+
+  /* ---------- 准心 ---------- */
+  #crosshair {
+    --c: #31ff9a; --gap: 8px; --len: 10px; --thick: 2px; --a: 1;
+    position: absolute; left: 50%; top: 50%; width: 0; height: 0; z-index: 20;
+    transition: opacity .16s linear;
+  }
+  /* 开镜 R-99：红色小点（腰射保持原十字） */
+  #crosshair.ads-ar i { opacity: 0 !important; }
+  #crosshair.ads-ar .dot { display: block !important; opacity: 1 !important; width: 5px; height: 5px; left: -2.5px; top: -2.5px;
+    background: #ff3b52; box-shadow: 0 0 8px rgba(255,59,82,.95), 0 0 16px rgba(255,59,82,.6); }
+  /* 开镜 复仇女神：蓝色 V 形（无底边） */
+  #crosshair.ads-smg i { opacity: 0 !important; }
+  #crosshair.ads-smg .tri { opacity: 1 !important; }
+  /* PEACEKEEPER：全程圆形准心，半径就是散布范围（腰射/开镜都是圈，只改半径） */
+  #crosshair.ads-shotgun i { opacity: 0 !important; }
+  /* 腰射只有圈、不带中心点；开镜才补上下面那个红点 */
+  #crosshair[data-type="circle"] .dot { display: none; }
+  /* 开镜时在圈心补一个 R-99 同款红点 */
+  #crosshair.ads-shotgun .dot {
+    display: block !important; opacity: 1 !important;
+    width: 5px; height: 5px; left: -2.5px; top: -2.5px;
+    background: #ff3b52;
+    box-shadow: 0 0 8px rgba(255,59,82,.95), 0 0 16px rgba(255,59,82,.6);
+    transition: opacity .12s linear;
+  }
+  #crosshair .tri { position:absolute; width:16px; height:16px; left:-8px; top:-5px; opacity:0;
+    fill:none; stroke:#4fd8ff; stroke-width:2.4; stroke-linecap:round; stroke-linejoin:round;
+    filter:drop-shadow(0 0 6px rgba(79,216,255,.95)); }
+  #crosshair i {
+    position: absolute; background: var(--c); opacity: var(--a);
+    box-shadow: 0 0 6px var(--c);
+    border-radius: 1px;
+  }
+  #crosshair.outline i { box-shadow: 0 0 0 1px rgba(0,0,0,.9), 0 0 6px var(--c); }
+  #crosshair.no-dot .dot { display: none; }
+  #crosshair[data-type="dot"] i.t, #crosshair[data-type="dot"] i.b,
+  #crosshair[data-type="dot"] i.l, #crosshair[data-type="dot"] i.r { display: none; }
+  #crosshair[data-type="dot"] .dot { width: 6px; height: 6px; left: -3px; top: -3px; }
+  #crosshair[data-type="circle"] i.t, #crosshair[data-type="circle"] i.b,
+  #crosshair[data-type="circle"] i.l, #crosshair[data-type="circle"] i.r { display: none; }
+  #crosshair[data-type="circle"]::after {
+    content: ''; position: absolute; width: calc(var(--gap) * 2 + 2px); height: calc(var(--gap) * 2 + 2px);
+    left: calc(var(--gap) * -1 - 1px); top: calc(var(--gap) * -1 - 1px);
+    border: var(--thick) solid var(--c); border-radius: 50%; opacity: var(--a);
+    box-shadow: 0 0 6px var(--c);
+  }
+  #crosshair .t { width: var(--thick); height: var(--len); left: calc(var(--thick)/-2); top: calc(var(--gap) * -1 - var(--len)); }
+  #crosshair .b { width: var(--thick); height: var(--len); left: calc(var(--thick)/-2); top: var(--gap); }
+  #crosshair .l { height: var(--thick); width: var(--len); top: calc(var(--thick)/-2); left: calc(var(--gap) * -1 - var(--len)); }
+  #crosshair .r { height: var(--thick); width: var(--len); top: calc(var(--thick)/-2); left: var(--gap); }
+  #crosshair .dot {
+    width: 2px; height: 2px; left: -1px; top: -1px; border-radius: 50%;
+    background: #ffffff; box-shadow: 0 0 8px var(--cy);
+  }
+  /* ---------- CS 式狙击镜 ---------- */
+  #scopeOverlay {
+    --scope-r: min(42vh, 42vw);
+    position: absolute; inset: 0; z-index: 19; pointer-events: none;
+    opacity: 0; transition: opacity .09s linear;
+    background: radial-gradient(circle at 50% 50%,
+      rgba(0,0,0,0) 0 calc(var(--scope-r) - 2px),
+      rgba(0,0,0,.985) calc(var(--scope-r) + 1px) 100%);
+  }
+  #scopeOverlay.on { opacity: 1; }
+  #scopeOverlay .lens {
+    position: absolute; left: 50%; top: 50%;
+    width: calc(var(--scope-r) * 2); height: calc(var(--scope-r) * 2);
+    transform: translate(-50%,-50%);
+    border-radius: 50%;
+    box-shadow: inset 0 0 0 2px rgba(0,0,0,.95), inset 0 0 70px rgba(0,0,0,.28);
+    overflow: hidden;
+  }
+  #scopeOverlay svg { position:absolute; inset:0; width:100%; height:100%; filter: drop-shadow(0 0 1px rgba(200,255,240,.3)); }
+  #scopeOverlay .lens::after {
+    content:''; position:absolute; inset:0; border-radius:50%;
+    box-shadow: inset 0 0 0 1px rgba(120,220,255,.14);
+  }
+  #crosshair.ads-sniper { opacity: 0 !important; }
+  #hitmarker {
+    position: absolute; left: 50%; top: 50%; width: 26px; height: 26px; margin: -13px 0 0 -13px;
+    z-index: 21; opacity: 0; transform: scale(0.7); transition: opacity .12s, transform .12s;
+  }
+  #hitmarker i {
+    position: absolute; width: 9px; height: 2px; background: #fff; box-shadow: 0 0 8px var(--cy);
+  }
+  #hitmarker i:nth-child(1) { left: 0; top: 4px; transform: rotate(45deg); }
+  #hitmarker i:nth-child(2) { right: 0; top: 4px; transform: rotate(-45deg); }
+  #hitmarker i:nth-child(3) { left: 0; bottom: 4px; transform: rotate(-45deg); }
+  #hitmarker i:nth-child(4) { right: 0; bottom: 4px; transform: rotate(45deg); }
+  #hitmarker.on { opacity: 1; transform: scale(1); }
+  #hitmarker.head i { background: var(--mg); box-shadow: 0 0 10px var(--mg); }
+
+  /* ---------- 伤害跳字 ---------- */
+  #dmgLayer { position: absolute; inset: 0; pointer-events: none; z-index: 25; overflow: hidden; }
+  .dmg {
+    position: absolute; transform: translate(-50%, -50%);
+    font-family: var(--font); font-weight: 800; font-size: 22px; letter-spacing: .5px;
+    color: #ffb27a; text-shadow: 0 0 10px rgba(0,0,0,.6), 0 2px 0 rgba(0,0,0,.35);
+    animation: dmgFloat .76s cubic-bezier(.2,.9,.3,1) forwards; will-change: transform, opacity;
+  }
+  .dmg.shield { color: #cfefff; font-size: 20px; }
+  .dmg.health { color: #ff9a5a; }
+  .dmg.break { color: #7fd8ff; font-size: 28px; text-shadow: 0 0 16px rgba(127,216,255,.95); }
+  .dmg.head { color: #ff5170; font-size: 27px; }
+  @keyframes dmgFloat {
+    0%   { transform: translate(-50%, -50%) scale(1.35); opacity: 0; }
+    18%  { transform: translate(-50%, -50%) scale(1); opacity: 1; }
+    100% { transform: translate(-50%, -150%) scale(.92); opacity: 0; }
+  }
+
+  /* 一梭子总伤害：沿用伤害跳字的样式/层级，停火后停留 1 秒 */
+  .dmg.total {
+    color: #ffd27a; font-size: 34px;
+    text-shadow: 0 0 16px rgba(255,180,90,.9), 0 2px 0 rgba(0,0,0,.45);
+    animation: dmgTotal 1s cubic-bezier(.2,.9,.3,1) forwards;
+  }
+  @keyframes dmgTotal {
+    0%   { transform: translate(-50%, -50%) scale(1.5); opacity: 0; }
+    14%  { transform: translate(-50%, -50%) scale(1.06); opacity: 1; }
+    28%  { transform: translate(-50%, -50%) scale(1); opacity: 1; }
+    78%  { opacity: 1; }
+    100% { transform: translate(-50%, -82%) scale(.96); opacity: 0; }
+  }
+
+  /* ---------- 弹药 ---------- */
+  #ammo {
+    position: absolute; right: 34px; bottom: 30px; text-align: right; z-index: 20;
+    filter: drop-shadow(0 0 12px rgba(33,230,255,.35));
+  }
+  #weaponName {
+    font-size: 12px; letter-spacing: 3.5px; color: var(--cy); opacity: .85; margin-bottom: 2px;
+    text-transform: uppercase;
+  }
+  #ammoNums { display: flex; align-items: baseline; justify-content: flex-end; gap: 6px; }
+  #mag { font-size: 54px; line-height: .95; font-weight: 700; color: #f2feff; letter-spacing: 1px; }
+  #mag.low { color: var(--am); }
+  #mag.empty { color: var(--mg); }
+  #reserve { font-size: 20px; color: rgba(200,240,255,.6); }
+  .slash { font-size: 22px; color: rgba(200,240,255,.35); }
+  #firemode { font-size: 11px; letter-spacing: 2px; color: rgba(200,240,255,.5); margin-top: 2px; }
+
+  /* ---------- 战术技能 ---------- */
+  #ability {
+    position: absolute; right: 34px; bottom: 112px; z-index: 20;
+    width: 190px; text-align: right;
+    font-family: var(--font); filter: drop-shadow(0 0 10px rgba(70,220,255,.3));
+  }
+  #ability .abrow { display: flex; justify-content: flex-end; align-items: center; gap: 8px; }
+  #ability kbd {
+    border: 1px solid rgba(120,240,255,.45); border-radius: 3px;
+    padding: 1px 6px; color: var(--cy); font-size: 11px; line-height: 1.4;
+  }
+  #abilityName { font-size: 12px; letter-spacing: 2.5px; font-weight: 800; color: rgba(200,245,255,.85); }
+  #ability .abrow2 { display: flex; justify-content: flex-end; align-items: center; gap: 8px; margin-top: 5px; }
+  #abilityState { font-size: 11px; letter-spacing: 1px; color: rgba(170,235,245,.62); white-space: nowrap; }
+  #ability i { display: block; width: 84px; height: 3px; background: rgba(120,240,255,.12); overflow: hidden; }
+  #abilityFill { display: block; height: 100%; width: 100%; background: #4fe3ff; box-shadow: 0 0 9px #4fe3ff; }
+  #ability.ready #abilityName { color: #9ff6ff; text-shadow: 0 0 12px rgba(80,230,255,.7); }
+
+  /* ---------- 战术预览提示 ---------- */
+  #tacticalHint {
+    position: absolute; left: 50%; top: 57%; transform: translateX(-50%);
+    z-index: 24; display: none; pointer-events: none; text-align: center;
+    padding: 5px 12px 6px; background: rgba(5,12,20,.62);
+    border: 1px solid rgba(120,240,255,.28);
+    clip-path: polygon(8px 0, calc(100% - 8px) 0, 100% 100%, 0 100%);
+    font-family: var(--font);
+  }
+  #tacticalHint.on { display: block; }
+  #tacticalHint b { display: block; font-size: 10px; letter-spacing: .2em; color: #8ff0ff; margin-bottom: 2px; }
+  #tacticalHint span { font-size: 12px; letter-spacing: .04em; color: #d8f6ff; }
+  #tacticalHint.bad { border-color: rgba(255,110,130,.42); }
+  #tacticalHint.bad b { color: #ff8a9a; }
+  #tacticalHint.bad span { color: #ffb3be; }
+
+  /* ---------- 传送门穿梭闪白 ---------- */
+  #portalFlash {
+    position: fixed; inset: 0; pointer-events: none; z-index: 18; opacity: 0;
+    background: radial-gradient(circle at 50% 50%,
+      rgba(150,246,255,.85), rgba(110,90,255,.32) 46%, transparent 72%);
+    transition: opacity .12s ease;
+  }
+  #portalFlash.on { opacity: .55; }
+
+  /* ---------- 顶部数据条 ---------- */
+  #statsBar {
+    position: absolute; left: 50%; top: 44px; transform: translateX(-50%);
+    display: flex; gap: 2px; z-index: 22;
+    background: rgba(8,16,26,.55); border: 1px solid rgba(120,200,255,.16);
+    clip-path: polygon(10px 0, calc(100% - 10px) 0, 100% 100%, 0 100%);
+    padding: 4px 10px 3px;
+  }
+  #statsBar .stat {
+    display: flex; flex-direction: column; align-items: center; min-width: 68px;
+    padding: 0 8px; border-right: 1px solid rgba(120,200,255,.12);
+  }
+  #statsBar .stat:last-child { border-right: none; }
+  #statsBar b {
+    font-size: 17px; font-weight: 800; color: #eaf9ff; letter-spacing: .5px;
+    font-variant-numeric: tabular-nums; line-height: 1.1;
+  }
+  #statsBar span { font-size: 9.5px; letter-spacing: 2px; color: rgba(150,210,245,.55); }
+
+  /* ---------- 左上角遥测 ---------- */
+  #telemetry {
+    position: absolute; left: 32px; top: 58px; z-index: 20; min-width: 232px;
+    padding: 10px 12px 9px; border-left: 2px solid rgba(33,230,255,.65);
+    background: linear-gradient(90deg, rgba(6,16,26,.62), rgba(6,16,26,0));
+    clip-path: polygon(0 0, 100% 0, 100% calc(100% - 10px), calc(100% - 10px) 100%, 0 100%);
+  }
+  #telemetry .thead {
+    font-size: 9.5px; letter-spacing: 3.4px; color: rgba(160,220,255,.5); margin-bottom: 2px;
+  }
+  #telemetry .tmain { display: flex; align-items: baseline; gap: 5px; }
+  #telemetry .tbig {
+    font-size: 34px; font-weight: 700; line-height: 1; color: #eafcff; letter-spacing: .5px;
+    text-shadow: 0 0 16px rgba(33,230,255,.55); transition: color .1s;
+  }
+  #telemetry .tbig.wall { color: #ff6ec7; text-shadow: 0 0 18px rgba(255,42,157,.75); }
+  #telemetry .tbig.slide { color: #ffc164; text-shadow: 0 0 18px rgba(255,174,43,.75); }
+  #telemetry .tunit { font-size: 11px; letter-spacing: 2px; color: rgba(180,230,255,.45); }
+  #telemetry .tbar { height: 3px; margin: 5px 0 7px; background: rgba(33,230,255,.14); width: 100%; }
+  #telemetry .tbar i {
+    display: block; height: 100%; width: 0; background: var(--cy);
+    box-shadow: 0 0 10px var(--cy); transition: width .06s linear;
+  }
+  #telemetry .tgrid {
+    display: grid; grid-template-columns: auto 1fr; gap: 2px 10px;
+    font-size: 10.5px; letter-spacing: 1.1px;
+  }
+  #telemetry .k { color: rgba(150,215,255,.42); }
+  #telemetry .v { color: rgba(225,250,255,.9); text-align: right; font-variant-numeric: tabular-nums; }
+
+  /* ---------- 生命 ---------- */
+  #vitals { position: absolute; left: 34px; bottom: 30px; width: 260px; z-index: 20; }
+  #vlabel { font-size: 11px; letter-spacing: 3px; color: rgba(200,240,255,.55); margin-bottom: 6px; }
+  #hpbar {
+    position: relative; height: 9px; background: rgba(10,20,30,.75);
+    border: 1px solid rgba(33,230,255,.35); overflow: hidden;
+    clip-path: polygon(0 0, 100% 0, calc(100% - 8px) 100%, 0 100%);
+  }
+  #hpfill {
+    position: absolute; left: 0; top: 0; bottom: 0; width: 100%;
+    background: linear-gradient(90deg, #14c8ff, #8ffaff);
+    box-shadow: 0 0 14px rgba(60,220,255,.9); transition: width .1s linear;
+  }
+  #hpfill.low { background: linear-gradient(90deg, #ff2a4d, #ff8a5c); box-shadow: 0 0 14px rgba(255,60,90,.9); }
+  #frRing { position:absolute; right:52px; bottom:196px; width:64px; height:64px; z-index:24; pointer-events:none; opacity:0; transition:opacity .15s; }
+  #frRing.on { opacity:1; }
+  #frRing circle { fill:none; stroke-width:7; }
+  #frRing .bg { stroke:rgba(20,40,55,.85); }
+  #frRing .fg { stroke:#5fe4ff; stroke-linecap:round; stroke-dasharray:264; stroke-dashoffset:0; transform:rotate(-90deg); transform-origin:50% 50%; filter:drop-shadow(0 0 6px #5fe4ff); }
+  #frText { position:absolute; right:30px; bottom:172px; z-index:24; font-size:10px; letter-spacing:2px; color:#8ff0ff; opacity:0; transition:opacity .15s; }
+  #frText.on { opacity:1; }
+  #healGhost { position:absolute; left:24px; bottom:44px; height:10px; width:0; background:linear-gradient(90deg,#6bffb0,#c9ffe4); border-radius:2px; opacity:0; transition:opacity .25s; z-index:23; box-shadow:0 0 10px rgba(107,255,176,.8); }
+  #shieldbar {
+    position: relative; height: 7px; margin-bottom: 3px; background: rgba(10,20,30,.75);
+    border: 1px solid rgba(120,200,255,.32); overflow: hidden;
+  }
+  #shieldfill {
+    position: absolute; left: 0; top: 0; bottom: 0; width: 100%;
+    background: linear-gradient(90deg, #7fd8ff, #d6f2ff);
+    box-shadow: 0 0 12px rgba(120,220,255,.85); transition: width .12s linear;
+  }
+  #buffTip {
+    position: absolute; left: 50%; bottom: 196px; transform: translateX(-50%);
+    font-size: 13px; letter-spacing: 4px; color: #8ff0ff; opacity: 0; z-index: 24;
+    text-shadow: 0 0 14px rgba(120,240,255,.9); transition: opacity .3s;
+  }
+  #buffTip.show { opacity: 1; }
+  #hpnum { margin-top: 6px; font-size: 26px; font-weight: 700; color: #eafcff; letter-spacing: 1px; }
+  #hpnum small { font-size: 12px; color: rgba(200,240,255,.5); letter-spacing: 2px; margin-left: 6px; }
+
+  /* ---------- 机动状态 ---------- */
+  #movement {
+    position: absolute; left: 34px; top: 50%; transform: translateY(-50%);
+    z-index: 20; display: flex; flex-direction: column; gap: 2px; opacity: .9;
+  }
+  #statename {
+    font-size: 15px; letter-spacing: 4px; color: var(--cy); text-shadow: 0 0 12px rgba(33,230,255,.8);
+    transition: color .1s;
+  }
+  #statename.wall { color: var(--mg); text-shadow: 0 0 14px rgba(255,42,157,.9); }
+  #statename.slide { color: var(--am); text-shadow: 0 0 14px rgba(255,174,43,.9); }
+  #speed { font-size: 30px; font-weight: 700; color: rgba(230,250,255,.9); }
+  #speed small { font-size: 12px; color: rgba(200,240,255,.45); margin-left: 3px; letter-spacing: 1px; }
+  #speedbar { width: 120px; height: 3px; background: rgba(33,230,255,.15); margin-top: 5px; }
+  #speedbar i { display: block; height: 100%; width: 0; background: var(--cy); box-shadow: 0 0 10px var(--cy); }
+
+  /* ---------- 顶部 ---------- */
+  #topbar {
+    position: absolute; top: 22px; left: 0; right: 0; display: flex; justify-content: space-between;
+    padding: 0 34px; z-index: 20; font-size: 12px; letter-spacing: 2.6px;
+  }
+  #brand { color: var(--cy); letter-spacing: 4px; font-weight: 700; }
+  #brand span { color: var(--mg); }
+  #objective { color: rgba(200,240,255,.55); }
+  #objective b { color: var(--am); }
+  #fps { color: rgba(200,240,255,.35); }
+
+  /* ---------- 提示 ---------- */
+  #help {
+    position: absolute; left: 50%; bottom: 26px; transform: translateX(-50%);
+    font-size: 11.5px; letter-spacing: 1.4px; color: rgba(200,240,255,.5);
+    z-index: 20; white-space: nowrap; transition: opacity .8s; text-align: center;
+  }
+  #help kbd {
+    color: var(--cy); border: 1px solid rgba(33,230,255,.35); border-radius: 3px;
+    padding: 1px 5px; margin: 0 2px; font-family: inherit; font-size: 11px;
+  }
+  #breakFx { position:absolute; inset:0; pointer-events:none; z-index:22; opacity:0;
+    box-shadow:inset 0 0 160px 40px rgba(90,200,255,.85); transition:opacity .18s; }
+  #breakFx.on { opacity:1; }
+  #breakText { position:absolute; left:50%; top:64%; transform:translate(-50%,-50%) scale(.6);
+    z-index:23; pointer-events:none; opacity:0; text-align:center; line-height:.95;
+    font-size:26px; font-weight:900; letter-spacing:4px; color:#bff0ff;
+    text-shadow:0 0 26px #38b8ff, 0 0 60px rgba(56,184,255,.75);
+    transition:opacity .12s, transform .22s cubic-bezier(.2,1.5,.4,1); }
+  #breakText.on { opacity:1; transform:translate(-50%,-50%) scale(1); }
+  #autoReloadTip {
+    position:absolute; left:50%; top:57%; transform:translate(-50%,-50%) translateY(7px);
+    z-index:23; pointer-events:none; opacity:0; white-space:nowrap;
+    padding:7px 22px; border:1px solid rgba(33,230,255,.3); border-radius:3px;
+    background:linear-gradient(90deg, rgba(4,16,26,.16), rgba(5,22,36,.82), rgba(4,16,26,.16));
+    font-size:15px; font-weight:600; letter-spacing:2px; color:rgba(225,248,255,.92);
+    text-shadow:0 0 14px rgba(33,230,255,.55);
+    transition:opacity .16s ease, transform .22s cubic-bezier(.2,1.4,.4,1);
+  }
+  #autoReloadTip.on { opacity:1; transform:translate(-50%,-50%) translateY(0); }
+  #autoReloadTip b { color:var(--cy); font-weight:800; letter-spacing:1px; }
+  .barGhost { position:absolute; top:0; bottom:0; background:rgba(255,255,255,.28);
+    border-right:1px solid rgba(255,255,255,.6); pointer-events:none; transition:width .3s; }
+  /* ---------- 击杀骷髅 + 加分 ---------- */
+  #killSkulls {
+    position: absolute; left: 50%; bottom: 168px; transform: translateX(-50%);
+    display: flex; gap: 6px; z-index: 24; pointer-events: none;
+  }
+  #killSkulls span {
+    font-size: 30px; line-height: 1; filter: drop-shadow(0 0 10px rgba(255,60,120,.9));
+    animation: skullPop .38s cubic-bezier(.2,1.4,.4,1) both;
+  }
+  @keyframes skullPop {
+    0% { transform: scale(0) rotate(-25deg); opacity: 0; }
+    70% { transform: scale(1.25) rotate(6deg); opacity: 1; }
+    100% { transform: scale(1) rotate(0); opacity: 1; }
+  }
+  #scoreFloat {
+    position: absolute; left: 50%; bottom: 124px; transform: translateX(-50%);
+    z-index: 24; pointer-events: none; font-weight: 800; font-size: 22px;
+    color: #ffe27a; text-shadow: 0 0 14px rgba(255,190,60,.85);
+    transition: opacity .5s;
+  }
+  #scoreFloat.show { animation: scoreUp 1.1s ease-out forwards; }
+  @keyframes scoreUp {
+    0% { opacity: 0; transform: translate(-50%, 8px) scale(.8); }
+    20% { opacity: 1; transform: translate(-50%, 0) scale(1.1); }
+    100% { opacity: 0; transform: translate(-50%, -26px) scale(1); }
+  }
+
+  #killfeed {
+    position: absolute; right: 34px; top: 64px; z-index: 20; text-align: right;
+    display: flex; flex-direction: column; gap: 5px;
+  }
+  #killfeed div {
+    font-size: 12px; letter-spacing: 1.6px; color: rgba(220,250,255,.85);
+    border-right: 2px solid var(--mg); padding-right: 8px; animation: kfIn .25s ease-out;
+  }
+  @keyframes kfIn { from { opacity: 0; transform: translateX(14px); } to { opacity: 1; transform: none; } }
+  #combo {
+    position: absolute; left: 50%; top: 62%; transform: translateX(-50%); z-index: 20;
+    font-size: 13px; letter-spacing: 6px; color: var(--mg); opacity: 0; transition: opacity .2s;
+    text-shadow: 0 0 18px rgba(255,42,157,.8);
+  }
+
+
+  /* ---------- 设置面板 ---------- */
+  .btnrow { display: flex; gap: 14px; justify-content: center; align-items: center; flex-wrap: wrap; }
+  .startbtn.ghost {
+    background: transparent; color: var(--cy); border: 1px solid rgba(33,230,255,.5);
+    box-shadow: none; clip-path: none; padding: 14px 28px; font-size: 12px; letter-spacing: 4px;
+  }
+  .startbtn.ghost:hover { background: rgba(33,230,255,.1); box-shadow: 0 0 24px rgba(33,230,255,.25); }
+  #settingsScreen { z-index: 80; }
+  .panel.settings {
+    width: min(760px, 92vw); max-height: 86vh; overflow-y: auto; text-align: left;
+    padding: 26px 30px 22px; background: linear-gradient(180deg, rgba(9,17,28,.96), rgba(5,8,16,.97));
+    border: 1px solid rgba(33,230,255,.22); box-shadow: 0 0 60px rgba(33,230,255,.12);
+    scrollbar-width: thin;
+  }
+  .stitle { font-size: 22px; letter-spacing: 6px; color: #eafdff; margin-bottom: 18px; }
+  .stitle em { font-style: normal; color: var(--mg); }
+
+  /* ---------- 设置分页：游戏性 / 键鼠 / 手柄 ---------- */
+  .stabs { display: flex; gap: 8px; margin-bottom: 18px; align-items: flex-end; }
+  .stab {
+    flex: 1; padding: 10px 12px; background: rgba(8,18,28,.6);
+    border: 1px solid rgba(33,230,255,.16); border-bottom: none;
+    color: rgba(170,215,240,.65); font-family: inherit; font-size: 12px;
+    letter-spacing: 3px; font-weight: 600; cursor: pointer;
+    transition: color .12s, background .12s, box-shadow .12s;
+  }
+  .stab:hover { color: var(--cy); background: rgba(16,34,48,.85); }
+  .stab.on {
+    color: #04121a; background: linear-gradient(90deg, var(--cy), #9df6ff);
+    border-color: transparent; box-shadow: 0 0 22px rgba(33,230,255,.28);
+  }
+  .stabpage { display: none; }
+  .panel.settings[data-tab="game"] .stabpage[data-page="game"],
+  .panel.settings[data-tab="kbm"] .stabpage[data-page="kbm"],
+  .panel.settings[data-tab="pad"] .stabpage[data-page="pad"] { display: block; }
+
+  .sgroup { margin-bottom: 18px; padding-bottom: 14px; border-bottom: 1px solid rgba(33,230,255,.12); }
+  .sgroupname { font-size: 10.5px; letter-spacing: 3px; color: rgba(150,215,255,.55); margin-bottom: 10px; }
+  .sline { display: grid; grid-template-columns: 118px 1fr 76px; align-items: center; gap: 12px; margin-bottom: 9px; }
+  .slabel { font-size: 12px; letter-spacing: 1px; color: rgba(215,245,255,.8); }
+  .sval { font-size: 12px; color: var(--cy); text-align: right; font-variant-numeric: tabular-nums; }
+  .sline select,
+  .sline input[type=number],
+  .sline input[type=text] {
+    width: 100%; min-width: 0; height: 30px;
+    background-color: rgba(7,18,29,.92);
+    color: #dff7ff; border: 1px solid rgba(33,230,255,.24); border-radius: 3px;
+    padding: 5px 9px; font: inherit; font-size: 12px; outline: none;
+    color-scheme: dark; box-shadow: inset 0 0 12px rgba(0,0,0,.28);
+  }
+  .sline select {
+    appearance: none; -webkit-appearance: none; padding-right: 28px; cursor: pointer;
+    background-image:
+      linear-gradient(45deg, transparent 50%, rgba(160,225,255,.75) 50%),
+      linear-gradient(135deg, rgba(160,225,255,.75) 50%, transparent 50%);
+    background-position: calc(100% - 15px) 50%, calc(100% - 10px) 50%;
+    background-size: 5px 5px, 5px 5px;
+    background-repeat: no-repeat;
+  }
+  .sline select option { background: #08131c; color: #dff7ff; }
+  .sline select:focus,
+  .sline input[type=number]:focus,
+  .sline input[type=text]:focus {
+    border-color: var(--cy); box-shadow: 0 0 0 1px rgba(33,230,255,.2), 0 0 12px rgba(33,230,255,.12);
+  }
+  .sline input[type=number] {
+    text-align: right; font-variant-numeric: tabular-nums;
+    -moz-appearance: textfield; appearance: textfield;
+  }
+  .sline input[type=number]::-webkit-inner-spin-button,
+  .sline input[type=number]::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
+  .sline input[type=color] {
+    width: 58px; height: 28px; padding: 2px; cursor: pointer;
+    background: rgba(7,18,29,.92); border: 1px solid rgba(33,230,255,.24); border-radius: 3px;
+  }
+  .resinputs { display: flex; align-items: center; gap: 7px; min-width: 0; }
+  .resinputs input[type=number] { width: 92px; flex: none; }
+  .resinputs span { color: rgba(150,215,255,.6); font-size: 12px; }
+  .sline input[type=checkbox], .scheck input[type=checkbox] {
+    appearance: none; -webkit-appearance: none;
+    width: 15px; height: 15px; margin: 0; cursor: pointer;
+    border: 1px solid rgba(33,230,255,.35); border-radius: 2px;
+    background: rgba(7,18,29,.92); display: inline-grid; place-content: center;
+  }
+  .sline input[type=checkbox]::after, .scheck input[type=checkbox]::after {
+    content: ''; width: 8px; height: 8px; transform: scale(0);
+    background: var(--cy); box-shadow: 0 0 8px rgba(33,230,255,.8); transition: transform .1s;
+  }
+  .sline input[type=checkbox]:checked::after, .scheck input[type=checkbox]:checked::after { transform: scale(1); }
+  .sline input[type=range] {
+    -webkit-appearance: none; appearance: none; height: 3px; background: rgba(33,230,255,.2); outline: none;
+  }
+  .sline input[type=range]::-webkit-slider-thumb {
+    -webkit-appearance: none; width: 13px; height: 13px; background: var(--cy); border-radius: 50%;
+    box-shadow: 0 0 12px rgba(33,230,255,.9); cursor: pointer;
+  }
+  .shint { margin-top: 7px; font-size: 11px; line-height: 1.55; color: rgba(170,215,240,.55); }
+  .scheck { display: flex; align-items: center; gap: 8px; font-size: 12px; color: rgba(215,245,255,.8); }
+  .scheck input { accent-color: #21e6ff; }
+  .moderow { display: flex; gap: 10px; }
+  .modebtn {
+    flex: 1; text-align: left; padding: 10px 14px; cursor: pointer;
+    background: rgba(12,24,36,.8); border: 1px solid rgba(33,230,255,.18);
+    color: rgba(220,248,255,.82); font-family: inherit; transition: border-color .12s, background .12s;
+  }
+  .modebtn b { display: block; font-size: 13px; letter-spacing: 1px; color: var(--cy); margin-bottom: 3px; }
+  .modebtn span { font-size: 10.5px; letter-spacing: .4px; color: rgba(170,215,240,.6); }
+  .modebtn:hover { border-color: rgba(33,230,255,.5); }
+  .modebtn.on {
+    border-color: var(--mg); background: rgba(40,10,30,.7);
+    box-shadow: 0 0 20px rgba(255,42,157,.28);
+  }
+  .modebtn.on b { color: #ff8ecb; }
+  .moderow.wrap { flex-wrap: wrap; }
+  .moderow.wrap .modebtn { flex: 1 1 29%; }
+  .batsw {
+    display: inline-block; width: 9px; height: 9px; margin-right: 6px;
+    border-radius: 2px; border: 1px solid rgba(255,255,255,.5); vertical-align: 1px;
+  }
+  .bindgrid { display: flex; flex-direction: column; gap: 6px; }
+  .bindrow {
+    display: grid; grid-template-columns: 128px 1fr 1fr; align-items: center; gap: 8px;
+  }
+  .bindlabel { font-size: 12px; letter-spacing: .8px; color: rgba(215,245,255,.8); }
+  .bindbtn {
+    display: flex; justify-content: center; align-items: center; min-height: 32px;
+    padding: 6px 10px; background: rgba(12,24,36,.8); border: 1px solid rgba(33,230,255,.18);
+    color: var(--cy); font-family: inherit; font-size: 11.5px; letter-spacing: 1px;
+    font-weight: 600; cursor: pointer; transition: border-color .12s, background .12s;
+  }
+  .bindbtn:hover { border-color: rgba(33,230,255,.55); background: rgba(20,44,60,.85); }
+  .bindbtn.empty { border-style: dashed; color: rgba(120,190,225,.45); }
+  .bindbtn.listening { border-color: var(--mg); color: var(--mg); box-shadow: 0 0 18px rgba(255,42,157,.35); }
+  .bindhint { margin-top: 9px; font-size: 10.5px; letter-spacing: .4px; color: rgba(160,210,240,.42); }
+  .sactions { display: flex; gap: 12px; justify-content: flex-end; margin-top: 6px; }
+  .sbtn {
+    padding: 11px 22px; font-family: inherit; font-size: 11.5px; letter-spacing: 3px; cursor: pointer;
+    background: linear-gradient(90deg, var(--cy), #9df6ff); color: #04121a; border: none; font-weight: 700;
+    clip-path: polygon(10px 0, 100% 0, calc(100% - 10px) 100%, 0 100%);
+  }
+  .sbtn.ghost { background: transparent; color: rgba(210,245,255,.75); border: 1px solid rgba(33,230,255,.3); clip-path: none; }
+  .sbtn.ghost:hover { color: #fff; border-color: var(--cy); }
+
+  /* ---------- 开始 / 死亡 ---------- */
+  .screen {
+    position: fixed; inset: 0; z-index: 60; display: flex; align-items: center; justify-content: center;
+    background: radial-gradient(ellipse at 50% 42%, rgba(12,4,28,.5), rgba(3,1,10,.88) 72%);
+    backdrop-filter: blur(2px);
+  }
+  .screen.hidden { display: none; }
+  .panel { text-align: center; max-width: 860px; padding: 30px; }
+  .title {
+    font-size: clamp(38px, 7vw, 92px); font-weight: 800; letter-spacing: 8px; line-height: .95;
+    color: #eafdff; text-shadow: 0 0 28px rgba(33,230,255,.55), 0 0 70px rgba(255,42,157,.32);
+  }
+  .title em { font-style: normal; color: var(--mg); text-shadow: 0 0 26px rgba(255,42,157,.9); }
+  .sub {
+    margin-top: 8px; font-size: 12px; letter-spacing: 6px; color: rgba(180,230,255,.6);
+    text-transform: uppercase;
+  }
+  .ctrlgrid {
+    margin: 30px auto 24px; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px 26px; max-width: 620px; text-align: left; font-size: 12.5px; letter-spacing: 1px;
+    color: rgba(210,245,255,.72);
+  }
+  .ctrlgrid b { color: var(--cy); font-weight: 600; display: inline-block; min-width: 96px; }
+  .startbtn {
+    display: inline-block; margin-top: 10px; padding: 15px 52px; cursor: pointer;
+    font-size: 14px; letter-spacing: 6px; color: #04121a; background: linear-gradient(90deg, var(--cy), #9df6ff);
+    clip-path: polygon(12px 0, 100% 0, calc(100% - 12px) 100%, 0 100%);
+    box-shadow: 0 0 28px rgba(33,230,255,.55); font-weight: 700; border: none;
+    transition: transform .15s, box-shadow .15s;
+  }
+  .startbtn:hover { transform: translateY(-2px) scale(1.02); box-shadow: 0 0 40px rgba(33,230,255,.8); }
+  .startbtn:disabled { opacity: .55; cursor: default; }
+  .tiny { margin-top: 18px; font-size: 10.5px; letter-spacing: 2px; color: rgba(180,230,255,.32); }
+  #loadNote { margin-top: 12px; font-size: 11px; letter-spacing: 2px; color: var(--am); min-height: 14px; }
+  #deathScreen .title { color: #ffd6e4; text-shadow: 0 0 30px rgba(255,42,157,.8); }
+  #respawnNote { margin-top: 14px; font-size: 12px; letter-spacing: 3px; color: rgba(220,250,255,.6); }
+</style>
+</head>
+<body>
+  <canvas id="gl"></canvas>
+  <div class="scanlines"></div>
+  <div class="vignette"></div>
+  <div id="damage"></div>
+  <div id="portalFlash"></div>
+
+  <div id="hud">
+    <div id="dmgLayer"></div>
+    <div id="tacticalHint"><b id="tacticalHintTitle"></b><span id="tacticalHintText"></span></div>
+    <div id="scopeOverlay">
+      <div class="lens">
+        <svg viewBox="-100 -100 200 200" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
+          <g fill="none" stroke="#000" stroke-width="0.45" stroke-linecap="round">
+            <path d="M0,-92 V92 M-92,0 H92"/>
+          </g>
+        </svg>
+      </div>
+    </div>
+    <div id="crosshair" class="ar">
+      <i class="t"></i><i class="b"></i><i class="l"></i><i class="r"></i><i class="dot"></i>
+      <svg class="tri" viewBox="0 0 24 24"><path d="M2 20 L12 2 L22 20"/></svg>
+    </div>
+    <div id="hitmarker"><i></i><i></i><i></i><i></i></div>
+
+    <div id="topbar">
+      <div id="brand">NEON<span>//</span>DIVE</div>
+      <div id="fps">-- FPS</div>
+    </div>
+
+    <div id="killSkulls"></div>
+    <div id="scoreFloat"></div>
+    <svg id="frRing" viewBox="0 0 100 100"><circle class="bg" cx="50" cy="50" r="42"/><circle class="fg" cx="50" cy="50" r="42"/></svg>
+    <div id="frText">FAST RELOAD</div>
+    <div id="breakFx"></div>
+    <div id="breakText">SHIELD<br>BROKEN</div>
+    <div id="autoReloadTip"></div>
+    <div id="buffTip"></div>
+    <div id="killfeed"></div>
+    <div id="combo"></div>
+
+    <div id="statsBar">
+      <div class="stat"><b id="stShots">0</b><span>射击数</span></div>
+      <div class="stat"><b id="stDamage">0</b><span>伤害</span></div>
+      <div class="stat"><b id="stHeads">0</b><span>爆头</span></div>
+      <div class="stat"><b id="stKills">0</b><span>击杀</span></div>
+      <div class="stat"><b id="stAcc">0%</b><span>命中率</span></div>
+      <div class="stat"><b id="stScore">0</b><span>SCORE</span></div>
+    </div>
+
+    <div id="telemetry">
+      <div class="thead">TELEMETRY</div>
+      <div class="tmain"><span class="tbig" id="tSpeed">0.0</span><span class="tunit">m/s</span></div>
+      <div class="tbar"><i id="tSpeedBar"></i></div>
+      <div class="tgrid" id="tCoordRow">
+        <span class="k">POS</span><span class="v" id="tPos">0.0, 0.0, 0.0</span>
+      </div>
+    </div>
+
+    <div id="vitals">
+      <div id="vlabel">INTEGRITY</div>
+      <div id="shieldbar"><i class="barGhost" id="shieldGhost"></i><i id="shieldfill"></i></div>
+      <div id="hpbar"><i class="barGhost" id="hpGhost"></i><i id="hpfill"></i></div>
+      <div id="hpnum"><span id="hp">100</span><small>HP</small></div>
+    </div>
+
+    <div id="ammo">
+      <div id="weaponName">VK-77 "KOWLOON"</div>
+      <div id="ammoNums"><span id="mag">30</span><span class="slash">/</span><span id="reserve">210</span></div>
+      <div id="firemode">AUTO · Light Rounds</div>
+    </div>
+
+    <div id="ability">
+      <div class="abrow"><kbd id="tacticalKey">T</kbd><span id="abilityName">钩锁</span></div>
+      <div class="abrow2"><span id="abilityState">READY</span><i><b id="abilityFill"></b></i></div>
+    </div>
+
+    <div id="help">
+      <kbd>WASD</kbd> 移动 <kbd>Shift</kbd> 冲刺 <kbd>Space</kbd> 跳跃/二段跳 <kbd>C</kbd> 滑铲
+      · 贴墙自动跑墙（W+Shift），朝墙推 W 向上跑并翻越低檐，<kbd>Space</kbd> 蹬墙跳 · <kbd>右键</kbd> 开镜 <kbd>R</kbd> 换弹 <kbd>Q</kbd> 切换武器 <kbd>F</kbd> 快速近战 <kbd id="tacticalKeyHelp">T</kbd> 战术技能
+    </div>
+  </div>
+
+  <div class="screen" id="startScreen">
+    <div class="panel">
+      <div class="title">NEON<em>//</em>DIVE</div>
+      <div class="ctrlgrid">
+        <div><b>WASD</b> 移动</div><div><b>Shift</b> 冲刺</div>
+        <div><b>Space</b> 跳跃 / 二段跳 / 蹬墙跳</div><div><b>C</b> 滑铲</div>
+        <div><b>贴墙跑</b> 自动吸附（W+Shift）</div><div><b>上墙</b> 朝墙推 W + 自动翻越低檐</div>
+        <div><b>鼠标右键</b> 开镜（默认切换）</div><div><b>R</b> 换弹</div>
+        <div><b>左键</b> 射击</div><div><b>Q</b> 切换武器</div>
+        <div><b>F</b> 快速近战</div><div><b>3</b> 近战武器</div>
+        <div><b>T</b> 战术技能（钩锁 / 穿越门）</div><div></div>
+      </div>
+      <div class="btnrow">
+        <button class="startbtn" id="startBtn">进入 · 点击开始</button>
+        <button class="startbtn ghost" id="settingsBtn">设置</button>
+      </div>
+      <div id="loadNote"></div>
+    </div>
+  </div>
+
+  <div class="screen hidden" id="settingsScreen">
+    <div class="panel settings" id="settingsPanel"></div>
+  </div>
+
+  <div class="screen hidden" id="deathScreen">
+    <div class="panel">
+      <div class="title" style="font-size:clamp(30px,5vw,62px)">SIGNAL <em>LOST</em></div>
+      <div class="sub">义体重连中…</div>
+      <div id="respawnNote">3 秒后重新投放</div>
+    </div>
+  </div>
+
+  <script type="importmap">
+  {
+    "imports": {
+      "three": "./vendor/three.module.js",
+      "three/addons/": "./vendor/jsm/"
+    }
+  }
+  </script>
+  <script>
+    // file:// 无法加载 ES module，给出明确指引
+    if (location.protocol === 'file:') {
+      window.addEventListener('DOMContentLoaded', function () {
+        var n = document.getElementById('loadNote');
+        if (n) n.textContent = '请用本地服务器打开：node server.mjs → http://127.0.0.1:5173';
+      });
+    }
+  </script>
+  <script type="module">
+  // 用动态 import 代替 <script src>：静态加载失败只会触发一个笼统的
+  // "资源加载失败"事件，拿不到原因；动态 import 的 reject 会带上真实的模块错误。
+  import('./src/main.js').catch((e) => {
+    const msg = (e && (e.message || e.toString())) || 'unknown';
+    const d = document.getElementById('__bootErr') || document.createElement('div');
+    d.id = '__bootErr';
+    d.style.cssText = 'position:fixed;left:8px;top:8px;z-index:2147483647;max-width:62vw;'
+      + 'font:12px/1.55 ui-monospace,Menlo,monospace;color:#ffb3be;background:rgba(22,0,8,.94);'
+      + 'padding:8px 10px;border:1px solid rgba(255,90,114,.7);border-radius:5px;white-space:pre-wrap';
+    d.textContent = '模块导入失败:\n' + msg + (e && e.stack ? '\n' + e.stack.split('\n').slice(0, 4).join('\n') : '');
+    (document.body || document.documentElement).appendChild(d);
+    console.error('[boot] import main.js failed', e);
+  });
+  </script>
+</body>
+</html>

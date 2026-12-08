@@ -1,0 +1,16 @@
+{
+  "name": "cyberfps-mp",
+  "version": "0.2.0",
+  "private": true,
+  "type": "module",
+  "description": "NEON//DIVE — multiplayer build (WebSocket server + browser client)",
+  "scripts": {
+    "start": "node server.mjs",
+    "lan": "node server.mjs",
+    "host": "node server.mjs --port 5180",
+    "check": "node --check server.mjs && node --check net/ws-server.mjs && node --check net/protocol.mjs && node --check mp/netclient.js && node --check mp/remote.js && node --check mp/ui-mp.js && node --check mp/boot-mp.js && node --check src/main.js && node --check src/player.js && node --check src/weapons.js && node --check src/tactical.js && node --check src/hud.js && node --check src/settings.js && node --check src/settingsui.js && node --check src/gamepad.js && node --check src/move-apex.js && node --check src/config.js"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}

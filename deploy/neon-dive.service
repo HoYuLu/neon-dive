@@ -1,0 +1,27 @@
+[Unit]
+Description=NEON//DIVE LAN/Internet multiplayer server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/neon-dive
+ExecStart=/usr/bin/node /opt/neon-dive/server.mjs --port 5180
+# 访问口令：改成一个自己的串；留空则不校验
+Environment=MP_PASSWORD=change-me-please
+# 崩溃自动拉起
+Restart=always
+RestartSec=2
+# 日志走 journald：journalctl -u neon-dive -f
+StandardOutput=journal
+StandardError=journal
+# 收敛权限：用普通用户跑
+User=neondive
+Group=neondive
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ProtectHome=true
+
+[Install]
+WantedBy=multi-user.target

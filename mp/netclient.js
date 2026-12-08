@@ -1,0 +1,126 @@
+// 浏览器端 WebSocket 客户端：自动重连 + 心跳测延迟
+import { C2S, S2C } from '../net/protocol.mjs';
+
+export class NetClient {
+  constructor(opts = {}) {
+    const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+    this.url = opts.url || `${proto}//${location.host}/ws`;
+    this.ws = null;
+    this.id = 0;
+    this.name = '';
+    this.rtt = 0;
+    this.connected = false;
+    this.ver = 0;
+    this._handlers = new Map();
+    this._queue = [];
+    this._retry = 400;
+    this._retryTimer = 0;
+    this._pingTimer = 0;
+    this._manualClose = false;
+    this._lastPingSent = 0;
+    // 服务端设了 MP_PASSWORD 时，地址里的 ?k= 会随 JOIN 一起发送
+    this.key = opts.key != null
+      ? opts.key
+      : (new URLSearchParams(location.search).get('k') || '');
+  }
+
+  on(type, fn) {
+    let set = this._handlers.get(type);
+    if (!set) { set = new Set(); this._handlers.set(type, set); }
+    set.add(fn);
+    return () => set.delete(fn);
+  }
+
+  _emit(type, data) {
+    const set = this._handlers.get(type);
+    if (set) for (const fn of set) { try { fn(data); } catch (e) { console.error('[mp] handler', type, e); } }
+    const any = this._handlers.get('*');
+    if (any) for (const fn of any) { try { fn({ t: type, data }); } catch { /* ignore */ } }
+  }
+
+  connect(name) {
+    this.name = name || this.name || '玩家';
+    this._manualClose = false;
+    if (this.ws && (this.ws.readyState === 0 || this.ws.readyState === 1)) return;
+
+    let ws;
+    try { ws = new WebSocket(this.url); } catch (e) {
+      console.warn('[mp] WebSocket 创建失败', e);
+      this._scheduleRetry();
+      return;
+    }
+    this.ws = ws;
+
+    ws.onopen = () => {
+      this.connected = true;
+      ws.send(JSON.stringify({ t: C2S.JOIN, name: this.name, ver: 1, key: this.key }));
+      for (const m of this._queue) ws.send(m);
+      this._queue.length = 0;
+      this._startPing();
+      this._emit('open');
+    };
+
+    ws.onmessage = (ev) => {
+      let m;
+      try { m = JSON.parse(ev.data); } catch { return; }
+      if (!m || typeof m.t !== 'string') return;
+      if (m.t === S2C.WELCOME) {
+        // 只有真正进房成功才清零退避；被拒绝（口令/满员）时保持退避，
+        // 否则会以 400ms 的频率无限重连刷爆服务端。
+        this._retry = 400;
+        this.id = m.id;
+        this.ver = m.ver || 0;
+        this.spawnIdx = m.spawnIdx || 0;
+        this.tickMs = m.tickMs || 50;
+        this.spawnCount = m.spawnCount || 0;
+      } else if (m.t === S2C.PONG) {
+        const rtt = Math.max(1, Math.round(performance.now() - (this._lastPingSent || performance.now())));
+        this.rtt = this.rtt ? Math.round(this.rtt * 0.7 + rtt * 0.3) : rtt;
+        this._emit('pong', this.rtt);
+        return;
+      }
+      this._emit(m.t, m);
+    };
+
+    ws.onclose = () => {
+      this.connected = false;
+      this._stopPing();
+      this._emit('close');
+      if (!this._manualClose) this._scheduleRetry();
+    };
+
+    ws.onerror = () => { /* onclose 会跟着触发 */ };
+  }
+
+  _scheduleRetry() {
+    clearTimeout(this._retryTimer);
+    this._retry = Math.min(Math.round(this._retry * 1.7), 5000);
+    this._retryTimer = setTimeout(() => this.connect(this.name), this._retry);
+    this._emit('retry', this._retry);
+  }
+
+  _startPing() {
+    this._stopPing();
+    this._pingTimer = setInterval(() => {
+      this._lastPingSent = performance.now();
+      this.send({ t: C2S.PING, ts: Date.now() });
+    }, 1000);
+  }
+
+  _stopPing() {
+    if (this._pingTimer) { clearInterval(this._pingTimer); this._pingTimer = 0; }
+  }
+
+  send(obj) {
+    const data = JSON.stringify(obj);
+    if (this.ws && this.ws.readyState === 1) this.ws.send(data);
+    else if (this._queue.length < 64) this._queue.push(data);
+  }
+
+  close() {
+    this._manualClose = true;
+    this._stopPing();
+    clearTimeout(this._retryTimer);
+    if (this.ws) { try { this.ws.close(); } catch { /* ignore */ } }
+  }
+}
