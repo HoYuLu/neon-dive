@@ -1557,6 +1557,7 @@ export class WeaponSystem {
         + ` mp=${mp ? `${mp.x.toFixed(2)},${mp.y.toFixed(2)},${mp.z.toFixed(2)}` : '-'}`
         + ` up=${cm && cm.userData && cm.userData.isUnpacked ? 1 : 0}`
         + ` fov=${this.camera.fov.toFixed(0)} ads=${this.adsT.toFixed(2)}`
+        + ` scz=${this.scopeZoom}${this.def && this.def.adsFov2 != null ? `/${this.def.adsFov2}` : ''}`
         + ` vis=${vis}/${n}`
         + (this._vmFaultCount ? ` ⚠${this._vmFaultLast}×${this._vmFaultCount}` : ''),
       );
