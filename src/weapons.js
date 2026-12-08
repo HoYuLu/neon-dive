@@ -1539,12 +1539,20 @@ export class WeaponSystem {
       const vis = this.viewModelRoot.children.filter((c) => c.visible).length;
       const r = this.viewModelRoot.rotation;
       const D2 = 180 / Math.PI;
+      // 模型自身的姿态：开镜错乱的真正源头常常在这里（root 的 s/p/r 看着正常，
+      // 但 m.rotation 没被设成 ADS_ROT，枪就"正着朝前 + 被放大"占满屏幕）。
+      const cm = this.currentModel;
+      const mr = cm ? cm.rotation : null;
+      const mp = cm ? cm.position : null;
       // 视角错乱多半是这里的某个值跑飞了（scale 巨大 / 旋转累积 / FOV 异常），
       // 出事时截图这行数字就能定位。
       this.hud.setVmDebug(
         `s=${this.viewModelRoot.scale.x.toFixed(3)}`
         + ` p=${p.x.toFixed(2)},${p.y.toFixed(2)},${p.z.toFixed(2)}`
         + ` r=${(r.x * D2).toFixed(0)},${(r.y * D2).toFixed(0)},${(r.z * D2).toFixed(0)}`
+        + ` m=${mr ? `${(mr.x * D2).toFixed(0)},${(mr.y * D2).toFixed(0)},${(mr.z * D2).toFixed(0)}` : '-'}`
+        + ` mp=${mp ? `${mp.x.toFixed(2)},${mp.y.toFixed(2)},${mp.z.toFixed(2)}` : '-'}`
+        + ` up=${cm && cm.userData && cm.userData.isUnpacked ? 1 : 0}`
         + ` fov=${this.camera.fov.toFixed(0)} ads=${this.adsT.toFixed(2)}`
         + ` vis=${vis}/${n}`
         + (this._vmFaultCount ? ` ⚠${this._vmFaultLast}×${this._vmFaultCount}` : ''),

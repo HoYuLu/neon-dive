@@ -947,6 +947,9 @@ const settingsUI = createSettingsUI({
   onClose: () => {
     applySettings();
     applyDisplaySettings();
+    // 关面板时也要清开镜状态：onChange 里有，onClose 漏了。
+    // 否则切换模式下 adsToggle 会残留，关掉面板后枪一直停在开镜构图。
+    resetAds();
     saveSettings(settings);
     refreshTacticalKeyLabel();
   },
@@ -956,6 +959,9 @@ if (settingsBtn) {
   settingsBtn.addEventListener('click', (ev) => {
     ev.preventDefault();
     if (document.pointerLockElement) document.exitPointerLock();
+    // 打开面板前先清开镜状态：切换模式下 adsToggle 可能因为丢失指针而残留，
+    // 带着它进面板再出来，枪会停在开镜构图（缩放 1.45、位置贴脸）看起来像镜头错乱。
+    resetAds();
     settingsUI.open();
   });
 }
