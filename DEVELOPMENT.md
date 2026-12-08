@@ -95,11 +95,9 @@ server.mjs         静态服务 + 房间逻辑 + 服务端弹道
 
 ## 关于 assets
 
-仓库里**不包含** `assets/`（92 MB 的武器模型和贴图）。
+`assets/`（92 MB）**已包含在仓库里**：53 个 GLB 模型、贴图、音效，clone 下来直接能跑出完整枪模。
 
-没有它游戏仍然能启动，但枪械会退化成程序化的方块模型。想看到完整的枪模，需要把素材放进 `assets/`，目录结构参考 `assets/manifest.json`。
-
-`vendor/` 里的 three.js 是必需的，已包含在仓库里。
+目录结构见 `assets/manifest.json`。`vendor/` 里的 three.js 同样已包含。
 
 ---
 
