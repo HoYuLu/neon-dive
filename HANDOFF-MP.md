@@ -2,9 +2,11 @@
 
 > 交接档案。新开对话第一句说「读 cyberfps-mp/HANDOFF-MP.md，接着做」。
 
-- 生成时间：2026-11-29
+- 生成时间：2026-11-29 ｜ **最近更新：2026-12-09**（见第 13 章）
 - 目录：`F:\app\test\cyberfps-mp`
 - 单机版仍在 `F:\app\test\cyberfps`，**两者完全独立**：本目录自带 `src/`、`vendor/`、`assets/` 的全量副本，互不影响。
+
+**第 13 章是当前进度**（2026-12-08~09）：地图 URL 化、抓人同步、移动手感、检视动画残留、传家宝锁死、后坐力实测重建（上述改动均已审查并提交 git，见 13.10）。
 
 ---
 
@@ -409,3 +411,219 @@ export const INTERP_DELAY_MS = 80;    // 建议 = 3 个 tick 周期（原 110）
 
 > 带宽参考：12 人满房时服务端下行约 0.43MB/s，200Mbps 带宽下不是瓶颈；
 > 真正的门槛是每个玩家的上行（30Hz 上报约 1KB/s，可忽略）。
+
+---
+
+## 13. 2026-12-08 ~ 12-09：地图、抓人同步、移动手感、后坐力实测重建
+
+> 这一段改动横跨两晚，全部实测过，已审查并提交至 git。
+
+### 13.1 地图由 URL 决定（连接面板的选择器已移除）
+
+**两个固定地址**（公网 `101.200.221.114` / 局域网同端口）：
+
+```
+?mp=1&k=neon2026   城市（无限城）
+?mp=2&k=neon2026   竞技场（NEON RING）
+```
+
+`?mp` 不带值时按城市处理，老链接不会坏。
+
+**踩过的坑**：地图曾经由**两套互相独立的代码**分别决定——地形在页面加载时由 `world.js` 读一次 URL 就固定了，而连接面板的选择只改了另一个变量，没参与地形构建。所以「选什么都一样」。现在面板不再询问，`?mp` 是唯一来源；换图靠重新加载页面，服务端另有 `activeWorld` 清空规则（房间空过即重置，不再首个上传者永久锁定）。
+
+### 13.2 抓人（钩索拉拽）两端不同步
+
+**现象**：抓人端看到对方「一直在原地，然后突然出现在面前」；被抓端看到的是「逐渐被拉过去」。
+
+**根因**：`tactical.js` 里钩子飞行结束、进入拉拽阶段时**无条件**执行了 `g.enemy.frozen = true`，没判远程玩家：
+
+```js
+if (g.enemy && g.enemy.alive) {
+  g.phase = 'pullEnemy';
+  g.enemy.frozen = true;    // ← 远程玩家不该走这条
+```
+
+`pullEnemy` 的逐帧逻辑里本来分了远程/本地，但进入分支时先把所有人冻住了，那行判断没机会执行。
+
+**次生问题**：远程分支每帧都发一次 `GRAB` 请求（一秒 30 次），已改成只发一次。
+
+**绳长**：被抓方停在 **1.6m**，抓人方判定 **1.45m**，差 15cm 永远达不到，只能干等 2 秒超时——绳子会一直挂着。两端阈值已统一。
+
+### 13.3 移动手感（`src/config.js` 的 `MOVE`，计算在 `player.js`）
+
+| 参数 | 值 | 说明 |
+|---|---|---|
+| `runSpeed` | 6.2 | 走路（原 7.6） |
+| `sprintSpeed` | 9.4 | 冲刺 |
+| `accelTime` | 0.5 | **新增**，静止到满速用时，走/跑一致 |
+| 滑铲起滑门槛 | `sprintSpeed * 0.75` = 7.05 | 低于此只触发下蹲 |
+| 滑铲速度 | 起滑瞬间速度 × 1.5 | |
+| `slideReleaseLock` | 2.0 | 锁定段（原 1 秒，实际只生效 1 秒） |
+
+**加速度不写死**，按目标速度反算，走和跑都是 0.5 秒到满速：
+
+```js
+const accel = MOVE.accelTime > 0 ? targetSpeed / MOVE.accelTime : MOVE.groundAccel;
+```
+
+### 13.4 配枪锁失效
+
+加入房间时调用了 `setLoadoutLocked(false)`，而且只有复活时才设回 `true`——玩家只要不死就永远能改配枪。**改成每帧按存活状态同步**，只在变化时写 DOM。
+
+### 13.5 开镜时枪模歪斜、占满屏（R-99 检视残留）
+
+**现象**：打开设置面板再关掉后，开镜时枪是歪的、占大半屏。诊断行显示 `r=-4,-0.8`（正常应为 0）。
+
+**根因链**：
+
+1. `main.js` 的 `inspect` 分支漏了条件，持枪时也置 `input.inspectPressed = true`
+2. `weapons.js` 无条件消费它 → `inspectWeapon()` → 持枪分支设 `meleeAnim = { type: 'inspect', t: 0, dur: 1.4 }`
+3. 这个动画的推进条件是 `if (this.meleeAnim && !draw)`——**切刀入画期间 `draw` 非空，`a.t` 不再累加**，`p` 永远到不了 1，`meleeAnim` 再也清不掉
+4. 残留的 `viewModelRoot.rotation` 停在 `-4°`
+
+**修复**：
+- `main.js` 持枪时按 V **什么都不做**
+- `weapons.js` 消费端加 `this.def.kind === 'melee'` 二次防御
+- `_vmSanitize` 里开镜时（`adsT > 0.5`）超过 **1.5°（0.026 rad）** 的倾斜一律归零（原阈值 0.25 rad = 14°，-4° 刚好漏过去）
+
+### 13.6 传家宝被锁死：攻击和检视同时失效
+
+**现象**：13.5 的 bug 触发后，切到近战再也打不出招、也检视不了。
+
+**根因**：`_meleeAttack()` 和 `autoInspectFromMove()` 的守卫都在检查一组招式状态字段：
+
+```js
+if (this.meleeDraw || this.meleeDrawAbs) return;                        // 攻击
+if (this.switchT > 0 || this.meleeDraw || this.meleeDrawAbs
+    || this.meleeAttackAnim) return;                                     // 检视
+if (this.meleeTwirlAnim) return;
+```
+
+这些字段各自靠「`t` 推进到 `dur` 就清」维护，**任何一个 `dur` 变成 `undefined`/`0`，比较永远为 `false`，状态就永久卡住**。
+
+**修复**：新增 `_vmStateWatchdog(dt)`，挂在 `_updateVisual` 之后、`_vmSanitize` 之前，给每个字段设硬超时：
+
+| 字段 | 超时 |
+|---|---|
+| `meleeDraw` / `meleeDrawAbs` | 2.5s |
+| `meleeAnim` | 3.5s |
+| `meleeTwirlAnim` | 2.5s |
+| `meleeAttackAnim` | 3.0s |
+| `_quickMelee` | 2.0s |
+
+这是根治手段：状态机字段再多，任何一条违规路径都不会再把近战锁死。
+
+### 13.7 快速近战键按了没反应：诊断手段
+
+`quickMelee()` 的守卫链静态查下来都正常（`KeyF` 绑定、`actionsForCode` 的 `includes` 匹配、Electron `before-input-event` 只拦 F11/F12/Ctrl+R/W/T/N、`meleeDraw` 从来不被赋值）。
+
+**已在诊断行加 `qm=` 字段**，直接显示上一次被挡的原因：
+
+| 值 | 含义 |
+|---|---|
+| `ok` | 触发成功 |
+| `switch` | 切枪后 0.32s 内 |
+| `draw` / `drawAbs` | 入画动画未完成 |
+| `qm` | 上一次快速近战还在播 |
+| `nomodel` | GLB 未加载完 |
+| `nodef` | 武器定义缺失 |
+
+**还没定位到根因**，等实测反馈 `qm=` 的值。
+
+### 13.8 后坐力：按实测靶场弹道重建（R-99 / 复仇女神）
+
+用户提供了两张靶场压枪轨迹截图（靶子旋转 180° 后观图），要求弹道形状与实测一致，并且**停火 2 秒后后坐力从头开始**。
+
+#### 弹孔提取方法（可复现）
+
+试三轮才找对判据：
+
+| 方案 | 结果 |
+|---|---|
+| 亮度阈值 | 全是木地板反光 |
+| 圆度筛选 | 仍混入地板纹理 |
+| 局部亮峰（top-hat） | 地板纹理全部命中 |
+| **色相判据 `B > R`** | **干净分离** |
+
+决定性的一步是对比采样：
+
+| | RGB | 特征 |
+|---|---|---|
+| 弹孔 | `(192,201,207)` | **B > R**，冷灰 |
+| 木地板 | `(201,186,159)` | **R > B**，暖褐 |
+
+判据 `b > r + 3 && g > r`，连通域后按圆度/面积过滤。脚本在 `F:\app\test\shots-analyze\`（`cool.py` 提取、`build.py` 重采样、`gen*.mjs` 写回）。
+
+#### 坐标变换
+
+「旋转一百八十度」意味着图中 y 向下 = 后坐力上抬，x 需取反：
+
+```js
+dx[i] = -Δx_img * k
+dy[i] =  Δy_img * k        // 代码里取 Math.abs，符号无关
+```
+
+横向/纵向比例经实测校准：
+
+| | 实测横纵比 | 游戏内横纵比 |
+|---|---|---|
+| R-99 | 0.141 | **0.142** |
+| 复仇女神 | 0.257 | **0.244** |
+
+#### 结果
+
+```
+r99     30 发  总上抬 10.6°  单发最大 0.63°  loop=0
+nemesis 22 发  总上抬  5.4°  单发最大 1.07°  loop=0
+```
+
+- **R-99** 保留实测 S 形：前段微左 → 中段左摆最大 → 后段右勾 → 末段摆动加剧
+- **复仇女神** 前两发上抬极猛（吃掉总上抬 38%），之后骤降，末端密集抖动
+- 复仇女神原 `loopOffset: 13` 会让图案在 13 发处回卷，实测是 22 发一条完整曲线，**已改 0**
+
+数据在 `src/data/recoil-patterns.js` 的 `R99` / `NEMESIS` 两个常量。
+
+#### 2 秒重置（原来 0.3 秒就重置了）
+
+后坐力索引借用了伤害统计的变量：
+
+```js
+const step = recoilDeltaAt(pat, this._shotsInString - 1);
+```
+
+而 `_shotsInString` 被伤害面板在停火 0.3 秒时清零 → **每停火 0.3 秒弹道就回到第一发**，压枪手感永远对不上图案。
+
+现在拆成独立的 `_recoilIndex` / `_recoilIdle`，停火满 `RECOIL_RESET_IDLE = 2.0` 秒才归零；换枪、换弹也重置。伤害统计继续按 0.3 秒走。
+
+### 13.9 桌面版打包（`F:\app\test\cyberfps\dist\NEON DIVE-win32-x64`）
+
+**不要整体重建 staging**。项目根下有 `dist-new/`（181MB）、`web-dist/`（487 个文件，与 `assets` 重复）、`models_for_marking/`，直接 tar 整个目录打出来是 **406MB**。
+
+按原始 asar 的顶层白名单复制：
+
+```bash
+cd /f/app/test/cyberfps
+rm -rf .asar-stage && mkdir .asar-stage
+for f in assets desktop src vendor config.js server.mjs package.json \
+         package-lock.json rsx_cache_db.bin; do cp -r "$f" .asar-stage/; done
+cp *.html *.bat _chunks.json .asar-stage/ 2>/dev/null
+./node_modules/.bin/asar pack .asar-stage ".../resources/app.asar.new" --unpack-dir assets
+```
+
+- **必须用 `--unpack-dir assets` 而不是 `--unpack "assets/**"`**，后者不生效（打出来 124MB）
+- 正确体积约 **16.1MB**，`app.asar.unpacked` 里 42 个 GLB / 131 个资源文件
+- `asar extract-file` 要传 **反斜杠路径**（`src\data\recoil-patterns.js`），正斜杠会报 not found
+- `app.asar` 被运行中的 exe 锁定，替换不了。`resources\应用更新.bat` 会等游戏退出后备份+替换+失败回滚
+
+### 13.10 当前状态 / 待办
+
+**已提交**：`src/data/recoil-patterns.js`、`src/main.js`、`src/weapons.js`、`HANDOFF-MP.md` 均已审查整理并入库（顺带清理了 `main.js` 重复 `break`、`quickMelee` 守卫顺序、`resetReloadState` 后坐力索引归零及复仇女神 `loop=0` 注释）。
+
+`cyberfps/src/` 已同步主改动（单机版另已新增 `harbor` 雨夜港湾地图与开始界面切图）。
+
+**待办**：
+
+1. 快速近战 F 不触发的根因待实测反馈 `qm=` 诊断值
+2. 复仇女神横向摆幅保留了实测 95%，若手感过于抖动需再压一档
+3. 服务器上的联机版仍是旧代码，需要重新部署（`deploy/` 有一键脚本）
+4. 如需在联机版体验新地图 `harbor`，可后续同步 `src/maps/harbor.js` 并分配 `?mp=3`
