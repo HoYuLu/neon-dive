@@ -14,6 +14,8 @@ const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 const lerp = (a, b, t) => a + (b - a) * t;
 const damp = (a, b, lambda, dt) => lerp(a, b, 1 - Math.exp(-lambda * dt));
 const DEG = Math.PI / 180;
+/** 停火多久之后，逐发后坐力图案回到第 1 发（秒） */
+const RECOIL_RESET_IDLE = 2.0;
 const DEFAULT_MUZZLE_OFFSET = new THREE.Vector3(0.17, -0.16, -1.02);
 
 // ---- 联机出膛钩子 ----
@@ -793,6 +795,9 @@ export class WeaponSystem {
     this.magDamage = 0;
     this._shotsInString = 0;
     this._stringIdle = 0;
+    // 后坐力图案计数：与伤害统计的 _shotsInString 分开维护
+    this._recoilIndex = this._recoilIndex || 0;
+    this._recoilIdle = 0;
     this._lastDamageScreen = null;
 
     this.fireTimer = 0;
@@ -800,6 +805,8 @@ export class WeaponSystem {
     this.reloadTotal = 0;
     this.reloadMode = 'full';
     this.magOut = false;
+    this._recoilIndex = 0;
+    this._recoilIdle = 0;
     this.segmentedReload = false;
     this.adsT = 0;
     this.adsInput = false;
@@ -1045,6 +1052,9 @@ export class WeaponSystem {
     this.magDamage = 0;
     this._shotsInString = 0;
     this._stringIdle = 0;
+    // 换枪 / 换弹：后坐力图案从第一发重新开始
+    this._recoilIndex = 0;
+    this._recoilIdle = 0;
     this._lastDamageScreen = null;
     this.adsConverge = 0;
     this.shotgunSpin = null;
@@ -1252,6 +1262,8 @@ export class WeaponSystem {
     this.reloadTotal = 0;
     this.reloadMode = 'full';
     this.magOut = false;
+    this._recoilIndex = 0;
+    this._recoilIdle = 0;
     for (const id of Object.keys(this.ammoState || {})) {
       if (this.ammoState[id]) this.ammoState[id].magOut = false;
     }
@@ -1284,6 +1296,8 @@ export class WeaponSystem {
     this.magDamage = 0;
     this._shotsInString = 0;
     this._stringIdle = 0;
+    this._recoilIndex = 0;
+    this._recoilIdle = 0;
     this._lastDamageScreen = null;
     this.ammoState[this.current] = { mag: this.mag, magOut: false };
     if (this.hud) this.hud.setAmmo(this.mag, this.reserve);
@@ -1380,7 +1394,9 @@ export class WeaponSystem {
       if (this.def.kind === 'melee') this.spinKnife();
       else this.reload();
     }
-    if (input.inspectPressed) this.inspectWeapon();
+    // 防御性判断：检视只对近战（传家宝）生效。持枪时触发检视会让
+    // meleeAnim 卡在 type:'inspect'，把 viewModelRoot 停在一个歪角上。
+    if (input.inspectPressed && this.def.kind === 'melee') this.inspectWeapon();
     // 近战没有弹匣：不触发任何自动装填
     if (this.def.kind !== 'melee') {
       // 激光蓄力中（按下已扣弹）不要自动换弹，否则会边蓄力边换弹
@@ -1408,6 +1424,14 @@ export class WeaponSystem {
         this.reloading = 0;
         this._finishReload();
       }
+    }
+
+    // 后坐力图案重置：停火满 2 秒才回到第一发。
+    // 之前借用 _shotsInString 当索引，而它 0.3s 就被下面的伤害统计清零，
+    // 于是「歇 0.3 秒弹道就重头」，压枪手感完全对不上真实图案。
+    if (this._recoilIndex > 0) {
+      this._recoilIdle += dt;
+      if (this._recoilIdle >= RECOIL_RESET_IDLE) this._recoilIndex = 0;
     }
 
     // 停火 0.3s 后显示本次连续射击的总伤害（所有武器，单发也显示）
@@ -1532,6 +1556,7 @@ export class WeaponSystem {
     this.hud?.setScope?.(scopeOn);
 
     this._updateVisual(dt, adsEase, input);
+    this._vmStateWatchdog(dt);
     this._vmSanitize();
     if (this.hud && this.hud.setCrosshair) {
       this.hud.setCrosshair(this.current, adsEase > 0.5);
@@ -1559,6 +1584,7 @@ export class WeaponSystem {
         + ` fov=${this.camera.fov.toFixed(0)} ads=${this.adsT.toFixed(2)}`
         + ` scz=${this.scopeZoom}${this.def && this.def.adsFov2 != null ? `/${this.def.adsFov2}` : ''}`
         + ` vis=${vis}/${n}`
+        + ` qm=${this._qmBlock || 'ok'}`
         + (this._vmFaultCount ? ` ⚠${this._vmFaultLast}×${this._vmFaultCount}` : ''),
       );
     }
@@ -1593,6 +1619,11 @@ export class WeaponSystem {
       this.mag--;
       this._shotsInString++;
       this._stringIdle = 0;
+      // 后坐力图案索引独立于 _shotsInString：后者 0.3s 就被伤害统计清零，
+      // 拿它当索引会导致「歇 0.3 秒弹道就从头开始」。这里按用户要求，
+      // 停火满 2 秒才回到第一发。
+      this._recoilIndex++;
+      this._recoilIdle = 0;
     }
     this.shots++;
     if (this.player.stats) this.player.stats.shots = this.shots;
@@ -1605,7 +1636,8 @@ export class WeaponSystem {
     const pat = RECOIL_PATTERNS[d.recoilPattern || ''];
     let adsBoostNow = 1;
     if (pat) {
-      const step = recoilDeltaAt(pat, this._shotsInString - 1);
+      const idx = Math.max(0, this._recoilIndex - 1);
+      const step = recoilDeltaAt(pat, idx);
       // 开镜后坐力增益：默认 +45%，可按枪覆盖（d.adsRecoilGain）。
       // （按比值的话腰射弹簧很软的枪会被放大过头：Nemesis 40→115 是 2.9 倍，
       //   实测 20 发腰射 24.7°/开镜 71°，明显不符合「只大一点」。）
@@ -2501,8 +2533,21 @@ export class WeaponSystem {
    * 命中、声音和震屏都落在捅出去的那一刻。
    */
   quickMelee() {
+    // 每条 return 都记下原因：诊断行的 qm= 会显示它，
+    // 否则「按了没反应」只能靠猜是哪个守卫挡的。
+    const why = () => {
+      if (!this.def) return 'nodef';
+      if (!this.currentModel) return 'nomodel';
+      if (this.meleeDraw) return 'draw';
+      if (this.meleeDrawAbs) return 'drawAbs';
+      if (this.switchT > 0) return 'switch';
+      if (this._quickMelee) return 'qm';
+      return '';
+    };
+    this._qmBlock = why();
     if (!this.def || !this.currentModel) return;
     if (this.def.kind === 'melee') { this._meleeAttack(); return; }
+    if (this.meleeDraw || this.meleeDrawAbs || this.switchT > 0 || this._quickMelee) return;
     // 换弹中也能出招，但会把换弹打断（拔匣阶段保留 magOut 状态）
     if (this.reloading > 0) this._interruptReload();
     // 激光蓄力会被快速近战打断：光束熄灭、蓄力清零（已扣的子弹不退）
@@ -2510,7 +2555,6 @@ export class WeaponSystem {
       this._laserCycle = false;
       this._laserHideBeam(0);
     }
-    if (this.meleeDraw || this.meleeDrawAbs || this.switchT > 0 || this._quickMelee) return;
     const md = ALL_WEAPONS[this.meleeChoice] || MELEE.knife;
     const def = WeaponSystem.QUICK_MELEE;
     this.meleeMove = { t: 0, def };
@@ -2931,6 +2975,27 @@ export class WeaponSystem {
    * 枪模「突然变巨大 / 歪掉」通常就是某一帧算出了 NaN，
    * 之后 damp() 会一直返回 NaN 并永久保持 —— 这里直接重置断掉污染。
    */
+  // 招式状态看门狗：这些字段各自靠「t 推进到 dur 就清」维护，一旦某个 dur
+  // 变成 undefined/0，比较永远为 false，状态就永久卡住。而 _meleeAttack 与
+  // autoInspectFromMove 的守卫都会检查它们 —— 表现是「传家宝再也打不出招、
+  // 也检视不了」，只能切回枪再切刀才可能恢复。这里按各自时长给个硬上限，
+  // 超时直接清，保证任何一条违规路径都不会把近战锁死。
+  _vmStateWatchdog(dt) {
+    const w = this._vmWatch || (this._vmWatch = Object.create(null));
+    const tick = (key, max) => {
+      if (!this[key]) { w[key] = 0; return; }
+      const v = (w[key] || 0) + dt;
+      if (v > max) { this[key] = null; w[key] = 0; }
+      else w[key] = v;
+    };
+    tick('meleeDraw', 2.5);
+    tick('meleeDrawAbs', 2.5);
+    tick('meleeAnim', 3.5);
+    tick('meleeTwirlAnim', 2.5);
+    tick('meleeAttackAnim', 3.0);
+    tick('_quickMelee', 2.0);
+  }
+
   _vmSanitize() {
     const root = this.viewModelRoot;
     const s = root.scale.x;
@@ -2938,10 +3003,13 @@ export class WeaponSystem {
     const r = root.rotation;
     const badScale = !Number.isFinite(s) || s < 0.05 || s > 8;
     const badPos = !Number.isFinite(p.x) || !Number.isFinite(p.y) || !Number.isFinite(p.z);
-    // 除了 NaN，还要兜住「有限但离谱」的角度：检视动画残留能到 ±0.5 rad（28°），
-    // 表现为枪歪着占半屏。正常叠加只有 sway/跑墙的几度，超过 0.25 rad 就是残留。
-    const badRot = !Number.isFinite(r.x) || !Number.isFinite(r.y) || !Number.isFinite(r.z)
-      || Math.abs(r.x) > 0.25 || Math.abs(r.z) > 0.25;
+    const nanRot = !Number.isFinite(r.x) || !Number.isFinite(r.y) || !Number.isFinite(r.z);
+    // 这是 _updateVisual 之后唯一还能改写 root 的地方，也是唯一能兜住
+    // "招式用 rotation.set / quaternion.copy 硬覆盖后残留"的位置。
+    // 开镜时（adsT > 0.5）任何超过 1.5° 的倾斜都只能是残留 —— 正常叠加只有
+    // sway/跑墙的零点几度。之前阈值 0.25 rad 太宽，-4° 这种刚好漏过去。
+    const leakRot = this.adsT > 0.5 && (Math.abs(r.x) > 0.026 || Math.abs(r.z) > 0.026);
+    const badRot = nanRot || leakRot;
     if (!badScale && !badPos && !badRot) return;
 
     if (badScale) root.scale.setScalar(0.62);
@@ -3331,18 +3399,17 @@ export class WeaponSystem {
       const rotTargetX = reloadRot + this.swayY * 1.4 * lerp(1, 0.05, adsEase) + mvRotX;
       const rotTargetY = this.swayX * 2.2 * lerp(1, 0.05, adsEase) + stateRotZ * 0.4 + mvRotY;
       const rotTargetZ = lerp(stateRotZ, 0, adsEase) + reloadRot * 0.4 + mvRotZ;
-      // 检视/转刀用 rotation.set 直接覆盖，中途被打断（打开设置面板、切枪、
-      // 指针锁丢失）时不会走归一化分支，rotation 就停在一个斜角上 ——
-      // 表现是「枪歪了、占屏变大」，而且 damp 的目标是 0，它自己回不来。
-      // 开镜且没有任何招式在播时，这里直接归位。
-      const noAction = !mv && !draw && !this.meleeAnim && !this.meleePose;
-      if (adsEase > 0.9 && noAction) {
-        this.viewModelRoot.rotation.set(0, 0, 0);
-      } else {
+      // 开镜越深，越把这个「渐入渐出」的叠加压掉（招式本身在后面才覆盖，
+      // 真正的兜底在 _vmSanitize）。
+      const rollK = 1 - adsEase;
+      if (rollK < 1) {
+        this.viewModelRoot.rotation.x *= rollK;
+        this.viewModelRoot.rotation.y *= rollK;
+        this.viewModelRoot.rotation.z *= rollK;
+      }
       this.viewModelRoot.rotation.x = damp(this.viewModelRoot.rotation.x, rotTargetX, mv ? 34 : 18, dt);
       this.viewModelRoot.rotation.y = damp(this.viewModelRoot.rotation.y, rotTargetY, mv ? 34 : 18, dt);
       this.viewModelRoot.rotation.z = damp(this.viewModelRoot.rotation.z, rotTargetZ, mv ? 34 : 16, dt);
-      }
     }
 
     // 检视 / 转刀 动作叠加到枪模

@@ -353,8 +353,11 @@ function pressAction(action) {
       weapons?.quickMelee();
       break;
     case 'inspect':
+      // 检视只对近战（传家宝）生效。持枪时按 V 什么都不该发生 ——
+      // 之前这里 else 分支设了 input.inspectPressed，weapons.js 又会无条件
+      // 调 inspectWeapon()，于是拿着 R-99 也能触发检视，动作被打断后
+      // viewModelRoot 就停在一个歪角上（开镜时表现为枪歪、占屏变大）。
       if (weapons && weapons.def && weapons.def.kind === 'melee') weapons.inspectMelee();
-      else input.inspectPressed = true;
       break;
     case 'ads': setAdsPressed(true); break;
     case 'tactical': input.tacticalPressed = true; input.tacticalHeld = true; break;
