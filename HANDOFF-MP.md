@@ -2,7 +2,7 @@
 
 > 交接档案。新开对话第一句说「读 cyberfps-mp/HANDOFF-MP.md，接着做」。
 
-- 生成时间：2026-11-29 ｜ **最近更新：2026-12-09**（见第 13 章）
+- 生成时间：2026-11-29 ｜ **最近更新：2026-12-10**（见第 13 章）
 - 目录：`F:\app\test\cyberfps-mp`
 - 单机版仍在 `F:\app\test\cyberfps`，**两者完全独立**：本目录自带 `src/`、`vendor/`、`assets/` 的全量副本，互不影响。
 
@@ -619,11 +619,12 @@ cp *.html *.bat _chunks.json .asar-stage/ 2>/dev/null
 
 **已提交**：`src/data/recoil-patterns.js`、`src/main.js`、`src/weapons.js`、`HANDOFF-MP.md` 均已审查整理并入库（顺带清理了 `main.js` 重复 `break`、`quickMelee` 守卫顺序、`resetReloadState` 后坐力索引归零及复仇女神 `loop=0` 注释）。
 
-`cyberfps/src/` 已同步主改动（单机版另已新增 `harbor` 雨夜港湾地图与开始界面切图）。
+`cyberfps/src/` 已同步主改动；单机版另已新增 `harbor` 雨夜港湾地图、开始界面三图切换卡片，并将无限城整图重构替换为**无限城 2.0（SKYLINE CONCOURSE）**，且已完成 `NEON DIVE.exe` 桌面版 `app.asar` 打包更新（详见 `cyberfps/HANDOFF.md` §109–§110）。
 
 **待办**：
 
 1. 快速近战 F 不触发的根因待实测反馈 `qm=` 诊断值
 2. 复仇女神横向摆幅保留了实测 95%，若手感过于抖动需再压一档
 3. 服务器上的联机版仍是旧代码，需要重新部署（`deploy/` 有一键脚本）
-4. 如需在联机版体验新地图 `harbor`，可后续同步 `src/maps/harbor.js` 并分配 `?mp=3`
+4. 如需在联机版体验新地图，可后续同步单机版 `src/maps/harbor.js`（分配 `?mp=3`）与新版无限城 `src/world.js`
+5. 协作规范：每次工作完成后默认同步更新对应交接文件（`HANDOFF.md` / `HANDOFF-MP.md`）
