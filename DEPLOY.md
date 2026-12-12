@@ -110,7 +110,7 @@ sudo bash /tmp/nd/cyberfps-mp/deploy/install.sh 'your-secret-key'
 装完会打印：
 
 ```
-页面：  http://YOUR_SERVER_IP:5180/?k=your-secret-key
+页面：  http://YOUR_SERVER_IP:5180/?mp=1&k=your-secret-key
 健康：  http://YOUR_SERVER_IP:5180/health
 ```
 
@@ -149,15 +149,19 @@ curl -s http://127.0.0.1:5180/version
 **口令是否生效：**
 
 ```bash
-curl -o /dev/null -w '%{http_code}\n' 'http://127.0.0.1:5180/?k=your-secret-key'   # 200
-curl -o /dev/null -w '%{http_code}\n' 'http://127.0.0.1:5180/?k=wrong'             # 403
+curl -o /dev/null -w '%{http_code}\n' 'http://127.0.0.1:5180/?mp=1&k=your-secret-key'   # 200
+curl -o /dev/null -w '%{http_code}\n' 'http://127.0.0.1:5180/?mp=1'                     # 403
+curl -o /dev/null -w '%{http_code}\n' 'http://127.0.0.1:5180/?mp=1&k=wrong'             # 403
 ```
 
 **自己的电脑上**，浏览器打开：
 
 ```
-http://YOUR_SERVER_IP:5180/?k=your-secret-key
+http://YOUR_SERVER_IP:5180/?mp=1&k=your-secret-key
 ```
+
+**`?mp` 必须带。** 服务端只对带 `?mp` 的入口页要求口令，不带 `?mp` 的按公开单机版放行；
+前端也只在看到 `?mp`（或本地存过联机模式）时才启动联机模块。少写这一段会变成单机版。
 
 看到「单人 / 联机」→ 点联机 → 输昵称 → 进大厅，就成功了。
 
@@ -244,7 +248,7 @@ sudo systemctl restart neon-dive
 |---|---|---|
 | `curl 127.0.0.1:5180` 连不上 | 进程没起来 | `journalctl -u neon-dive -n 30` |
 | 本机能访问，外网不通 | 云防火墙没放行 | 见第 4 节 |
-| 能进首页，点联机没反应 | 口令没带对 | URL 要带 `?k=口令` |
+| 能进首页，点联机没反应 | URL 漏了 `?mp` | 用 `?mp=1&k=口令`，两个都要 |
 | 进去后画面里模型缺失 / 错位 | 浏览器缓存了旧 GLB | 强刷一次；正常流程会自动带版本号 |
 | `scp` 传到一半断了 | 网络不稳 | 重新传，传完核对字节数 |
 | 首屏转圈很久 | 带宽不够 | 见第 0 节，升带宽档位 |

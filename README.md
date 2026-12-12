@@ -15,12 +15,28 @@ node server.mjs
 **本地联机**
 
 ```bash
+# macOS / Linux
 MP_PASSWORD=你的口令 node server.mjs
 ```
 
+```powershell
+# Windows PowerShell
+$env:MP_PASSWORD="你的口令"; node server.mjs
 ```
-http://127.0.0.1:5180/?k=你的口令
+
+```bat
+:: Windows CMD
+set MP_PASSWORD=你的口令 && node server.mjs
 ```
+
+然后打开（**`?mp` 和 `?k` 都要带**）：
+
+```
+http://127.0.0.1:5180/?mp=1&k=你的口令
+```
+
+`?mp` 是进联机的开关，`?k` 是口令。只带 `?k` 会被当成单机版。
+`?mp=1/2/3` 分别指定初始地图，不带数字也行。
 
 **部署到公网服务器**
 
@@ -84,18 +100,16 @@ scp cyberfps-mp-deploy-*.tar.gz root@服务器IP:/tmp/
 
 ## 联机
 
-除单机外还有浏览器联机版（Node 服务端 + WebSocket），源码就在本仓库：
+除单机外还有浏览器联机版（Node 服务端 + WebSocket），源码就在本仓库。
 
-```bash
-node server.mjs                                        # 单机
-MP_PASSWORD=口令 PORT=5180 node server.mjs              # 联机
-```
+一个进程可以开多个房间（上限 24），每间房独立选图、独立计分。
 
 ```
-http://服务器:5180/?k=口令
+http://服务器:5180/?mp=1&k=口令
 ```
 
-一个进程可以开多个房间（上限 24），每间房独立选图、独立计分，同一网址进去先选模式。
+> `?mp` 不能省。它既是"进联机"的开关，也决定初始地图。
+> 服务端只对带 `?mp` 的入口页要求口令，不带的是公开的单机版。
 
 开发与部署细节见 [DEVELOPMENT.md](DEVELOPMENT.md) 和 [DEPLOY.md](DEPLOY.md)。
 

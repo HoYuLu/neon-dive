@@ -12,7 +12,7 @@ import {
 
 // 注：原先这个 export 夹在两条 import 之间。规范允许，但会导致部分浏览器
 // 在解析模块依赖图时整条链报 "Failed to fetch dynamically imported module"。
-export const MP_BUILD = '2026-12-12T11:10+08 fix-projectile-iterator-v80';
+export const MP_BUILD = '2026-12-12T13:25+08 keepalive-65s-v81';
 
 function readStore(k) {
   try { const v = localStorage.getItem(k); if (v != null) return v; } catch { /* ignore */ }

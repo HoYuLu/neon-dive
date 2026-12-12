@@ -22,7 +22,7 @@ import {
 
 const ROOT = resolve(fileURLToPath(new URL('.', import.meta.url)));
 // 构建指纹：改代码就改这里，线上 /version 能直接看出是不是最新包
-const BUILD = '2026-12-12T11:10+08 fix-projectile-iterator-v80';
+const BUILD = '2026-12-12T13:25+08 keepalive-65s-v81';
 const argvPort = (() => {
   const i = process.argv.indexOf('--port');
   if (i >= 0 && process.argv[i + 1]) return Number(process.argv[i + 1]);
@@ -1116,6 +1116,22 @@ function lanAddresses() {
   }
   return out;
 }
+
+// ── 连接保活 ────────────────────────────────────────────────────────────
+// Node 默认 keepAliveTimeout 只有 5 秒：连接空闲超过 5 秒服务端主动关闭，
+// 但浏览器还以为它是活的，下一次复用就拿到一条已断的 socket，报
+//   Failed to fetch dynamically imported module: .../src/main.js
+//
+// 公网部署时这个问题会被放大：首屏要拉 96 MB 素材，几十个并发连接里有
+// 不少会空闲超过 5 秒（在排队等带宽），跨境链路延迟又高，撞上关闭瞬间的
+// 概率显著上升。表现就是偶尔「刷新一下就好了」，但刷新前页面直接白屏。
+//
+// 把保活窗口拉到比浏览器/反向代理常见的 60 秒更长，让关闭的动作由客户端发起。
+// headersTimeout 必须严格大于 keepAliveTimeout，否则 Node 会警告并把前者顶上去。
+server.keepAliveTimeout = 65_000;
+server.headersTimeout = 70_000;
+// 单个请求允许的墙钟时间：够拉完最大的 GLB，又不会让半死连接长期占位。
+server.requestTimeout = 300_000;
 
 server.listen(PORT, HOST, () => {
   console.log('');

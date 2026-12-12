@@ -6,15 +6,20 @@
  * 不需要联网装依赖（项目本身零运行时依赖，Node 只用作 HTTP + WebSocket）。
  *
  * 用法：
- *   node tools/pack.mjs                    # 输出到上级目录
+ *   node tools/pack.mjs                    # 输出到 ./dist/
  *   node tools/pack.mjs D:/out             # 指定输出目录
  *   node tools/pack.mjs D:/out v1.2.0      # 指定输出目录 + 版本标签
+ *
+ * 默认落在仓库内的 dist/（已在 .gitignore 里），这样打完包直接
+ *   scp dist/cyberfps-mp-deploy-*.tar.gz root@IP:/tmp/
+ * 就能用，不需要先 cd 到别处。
  *
  * 排除项说明：
  *   .git/       仓库历史，服务器上没用，也占体积
  *   node_modules/  项目零依赖，有这个目录纯属本地残留
  *   tools/      开发调试脚本（CDP 探针、补丁工具），线上不需要
- *   *.tar.gz    避免把上一个包打进新包
+ *   dist/       上一轮的产物，别打进来
+ *   *.tar.gz    避免把旧包打进新包
  */
 import { execFileSync } from "node:child_process";
 import { statSync, existsSync, mkdirSync, readFileSync } from "node:fs";
@@ -25,7 +30,7 @@ const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const PARENT = dirname(ROOT);
 const NAME = basename(ROOT);
 
-const outDir = process.argv[2] ? resolve(process.argv[2]) : PARENT;
+const outDir = process.argv[2] ? resolve(process.argv[2]) : join(ROOT, "dist");
 const tag = process.argv[3] || "";
 if (!existsSync(outDir)) mkdirSync(outDir, { recursive: true });
 
@@ -41,6 +46,7 @@ const EXCLUDES = [
     "--exclude=.git",
     "--exclude=node_modules",
     "--exclude=tools",
+    "--exclude=dist",
     "--exclude=*.tar.gz",
     "--exclude=*.zip",
     "--exclude=.DS_Store",
