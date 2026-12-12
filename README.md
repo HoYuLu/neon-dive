@@ -2,32 +2,46 @@
 
 借助 deepseekv4.1flash 实现的网页版 apex
 
-## 怎么玩
+## 快速开始
 
-**网页版（推荐）**
-
-克隆仓库后直接起服务：
+**本地单机**
 
 ```bash
 node server.mjs
 ```
 
-浏览器打开 `http://127.0.0.1:5180/` 就是单机版。要联机加口令：
+浏览器打开 `http://127.0.0.1:5180/`，直接开始。
+
+**本地联机**
 
 ```bash
-MP_PASSWORD=你的口令 PORT=5180 node server.mjs
+MP_PASSWORD=你的口令 node server.mjs
 ```
 
 ```
-http://服务器:5180/?mp=1&k=你的口令     城市
-http://服务器:5180/?mp=2&k=你的口令     竞技场
+http://127.0.0.1:5180/?k=你的口令
 ```
+
+**部署到公网服务器**
+
+打一个离线包，传到服务器解压即用（零 npm 依赖）：
+
+```bash
+node tools/pack.mjs              # 产出 ~96 MB 的 tar.gz
+```
+
+```powershell
+scp cyberfps-mp-deploy-*.tar.gz root@服务器IP:/tmp/
+```
+
+完整流程（含云防火墙、更新版本、排错）见 **[DEPLOY.md](DEPLOY.md)**。
 
 **桌面版（Windows x64 免安装）**
 
-[GitHub Releases](../../releases/latest) 里下载解压，运行 `NEON DIVE.exe`，不需要把 exe 单独拖出文件夹。
+[GitHub Releases](../../releases/latest) 里下载解压，运行 `NEON DIVE.exe`，不要单独把 exe 拖出文件夹。
 
-首次运行可能触发 Windows SmartScreen，因为未签名，选择「更多信息」→「仍要运行」。
+首次运行可能触发 SmartScreen（未签名），选「更多信息」→「仍要运行」。
+
 
 ## 操作
 
@@ -76,9 +90,10 @@ MP_PASSWORD=口令 PORT=5180 node server.mjs              # 联机
 ```
 
 ```
-http://服务器:5180/?mp=1&k=口令     城市
-http://服务器:5180/?mp=2&k=口令     竞技场
+http://服务器:5180/?k=口令
 ```
+
+一个进程可以开多个房间（上限 24），每间房独立选图、独立计分，同一网址进去先选模式。
 
 开发与部署细节见 [DEVELOPMENT.md](DEVELOPMENT.md) 和 [DEPLOY.md](DEPLOY.md)。
 
