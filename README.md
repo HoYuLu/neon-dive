@@ -1,6 +1,6 @@
 # NEON//DIVE
 
-借助 deepseekv4.1flash 实现的网页版 apex
+借助 deepseek和gemini4neon实现的网页版 apex
 
 ## 快速开始
 
