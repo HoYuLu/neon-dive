@@ -1,4 +1,6 @@
 // HUD 控制器：只做 DOM 状态同步，不参与游戏逻辑
+import { DEFAULT_OPTIC_RETICLES, normalizeOpticReticles, renderOpticReticleSvg } from './settings.js';
+
 export class HUD {
   constructor() {
     this.el = {
@@ -9,6 +11,12 @@ export class HUD {
       reserve: document.getElementById('reserve'),
       weaponName: document.getElementById('weaponName'),
       firemode: document.getElementById('firemode'),
+      nemesisBar: document.getElementById('nemesisBar'),
+      nemesisFill: document.getElementById('nemesisFill'),
+      nemesisPct: document.getElementById('nemesisPct'),
+      weaponUpgrade: document.getElementById('weaponUpgrade'),
+      upgradeTxt: document.getElementById('upgradeTxt'),
+      upgradeFill: document.getElementById('upgradeFill'),
       hp: document.getElementById('hp'),
       hpfill: document.getElementById('hpfill'),
       shieldfill: document.getElementById('shieldfill'),
@@ -58,6 +66,8 @@ export class HUD {
       tacticalHint: document.getElementById('tacticalHint'),
       tacticalHintTitle: document.getElementById('tacticalHintTitle'),
       tacticalHintText: document.getElementById('tacticalHintText'),
+      grappleReticle: document.getElementById('grappleReticle'),
+      grappleDist: document.getElementById('grappleDist'),
       portalFlash: document.getElementById('portalFlash'),
       tacticalKey: document.getElementById('tacticalKey'),
       tacticalKeyHelp: document.getElementById('tacticalKeyHelp'),
@@ -73,6 +83,18 @@ export class HUD {
     this.comboTimer = 0;
     this._hmTimer = 0;
     this.helpTimer = 12;
+    this._c = Object.create(null);
+  }
+
+  _setText(key, el, val) {
+    if (!el) return;
+    const s = String(val);
+    if (this._c[key] !== s) { this._c[key] = s; el.textContent = s; }
+  }
+
+  _setStyle(key, el, prop, val) {
+    if (!el) return;
+    if (this._c[key] !== val) { this._c[key] = val; el.style[prop] = val; }
   }
 
   setWeapon(def, mag, reserve) {
@@ -80,21 +102,26 @@ export class HUD {
     this.el.weaponName.textContent = def.name;
     this.el.firemode.textContent = def.kind === 'melee'
       ? (def.id === 'knife2' ? 'MELEE · RIVNATION' : 'MELEE · HOPSCOTCH')
-      : (def.id === 'smg' ? 'AUTO · Energy Rounds'
+      : (def.id === 'smg' ? 'BURST · Energy Rounds'
         : def.id === 'shotgun' ? 'PUMP · Shotgun Shells'
         : def.id === 'sniper' ? 'BOLT · Sniper Ammo'
         : def.id === 'laser' ? 'CHARGE · Sniper Ammo'
+        : def.id === 'prowler' ? 'BURST · Heavy Rounds'
+        : def.id === 'havoc' ? 'CHARGE AUTO · Energy Ammo'
         : 'AUTO · Light Rounds');
     if (this.el.reserve) this.el.reserve.dataset.size = String(def.mag || 30);
+    delete this._c.fm;
     this.setAmmo(mag, reserve);
   }
 
   setAbility(name, state, ratio = 1) {
     if (!this.el.ability) return;
-    if (this.el.abilityName && this.el.abilityName.textContent !== name) this.el.abilityName.textContent = name;
-    if (this.el.abilityState && this.el.abilityState.textContent !== state) this.el.abilityState.textContent = state;
-    if (this.el.abilityFill) this.el.abilityFill.style.width = `${Math.round(Math.max(0, Math.min(1, ratio)) * 100)}%`;
-    this.el.ability.classList.toggle('ready', ratio >= 0.999 && state === 'READY');
+    this._setText('abN', this.el.abilityName, name);
+    this._setText('abS', this.el.abilityState, state);
+    const pct = `${Math.round(Math.max(0, Math.min(1, ratio)) * 100)}%`;
+    this._setStyle('abW', this.el.abilityFill, 'width', pct);
+    const rdy = ratio >= 0.999 && state === 'READY';
+    if (this._c.abR !== rdy) { this._c.abR = rdy; this.el.ability.classList.toggle('ready', rdy); }
   }
 
   /** 传送门穿梭时的全屏过渡闪光 */
@@ -111,6 +138,26 @@ export class HUD {
   setTacticalKey(label) {
     if (this.el.tacticalKey) this.el.tacticalKey.textContent = label;
     if (this.el.tacticalKeyHelp) this.el.tacticalKeyHelp.textContent = label;
+  }
+
+  setFireModeKey(label) {
+    this._fireModeKey = label || 'B';
+    delete this._c.upgTxt;
+  }
+
+  /** 探路者钩锁中央状态环：mode = 'off' | 'far' | 'ready' | 'enemy' */
+  setGrappleReticle(mode = 'off', dist = 0) {
+    const el = this.el.grappleReticle;
+    if (!el) return;
+    const on = mode !== 'off';
+    if (this._c.grMode !== mode) {
+      this._c.grMode = mode;
+      el.classList.toggle('on', on);
+      el.classList.toggle('ready', mode === 'ready');
+      el.classList.toggle('enemy', mode === 'enemy');
+    }
+    const label = (!on || mode === 'far') ? '' : (mode === 'enemy' ? `GRAB ${dist.toFixed(0)}m` : `${dist.toFixed(0)}m`);
+    this._setText('grD', this.el.grappleDist, label);
   }
 
   setTacticalHint(title, text, tone = '') {
@@ -236,6 +283,67 @@ export class HUD {
   }
 
   /** 击杀骷髅：一排最多 6 个，3.5s 无击杀清空 */
+  /** 复仇女神能量条（0..1；传入 <0 隐藏） */
+  setNemesisCharge(charge, upgraded = false) {
+    const bar = this.el.nemesisBar;
+    if (!bar) return;
+    const on = charge >= 0;
+    bar.classList.toggle('on', on);
+    if (!on) return;
+    const c = Math.max(0, Math.min(1, charge || 0));
+    const pct = Math.round(c * 100);
+    bar.classList.toggle('max', pct >= 99);
+    this._setStyle('nemW', this.el.nemesisFill, 'width', `${pct}%`);
+    const label = pct >= 99 ? (upgraded ? 'MAX · 2×' : 'MAX') : `${pct}%`;
+    this._setText('nemTxt', this.el.nemesisPct, label);
+  }
+
+  /** 哈沃克/复仇女神/猎兽 600 伤害升级进度与 B 键开火模式提示 */
+  setWeaponUpgrade(info) {
+    const row = this.el.weaponUpgrade;
+    if (!row) return;
+    if (!info) {
+      row.classList.remove('on', 'done');
+      return;
+    }
+    row.classList.add('on');
+    row.classList.toggle('done', !!info.upgraded);
+    if (info.upgraded) {
+      let txt = 'UPGRADED';
+      const fmKey = this._fireModeKey || 'B';
+      if (info.id === 'havoc') {
+        txt = info.altActive ? `[${fmKey}] 涡轮增压：启用` : `[${fmKey}] 涡轮增压：禁用`;
+        this._setText('fm', this.el.firemode, info.altActive ? 'TURBO AUTO · Energy Ammo' : 'CHARGE AUTO · Energy Ammo');
+      } else if (info.id === 'prowler') {
+        txt = info.altActive ? `[${fmKey}] 全自动模式` : `[${fmKey}] 五连发模式`;
+        this._setText('fm', this.el.firemode, info.altActive ? 'AUTO · Heavy Rounds' : 'BURST · Heavy Rounds');
+      } else if (info.id === 'smg') {
+        txt = '涡轮增压';
+      }
+      this._setText('upgTxt', this.el.upgradeTxt, txt);
+    } else {
+      const pct = Math.round((Math.min(info.threshold, info.damage) / Math.max(1, info.threshold)) * 100);
+      this._setText('upgTxt', this.el.upgradeTxt, `升级 ${info.damage}/${info.threshold}`);
+      this._setStyle('upgW', this.el.upgradeFill, 'width', `${pct}%`);
+    }
+  }
+
+  /** 屏幕中央武器升级/切模式提示（复用 #autoReloadTip） */
+  weaponNotice(title, sub = '') {
+    const el = this.el.autoReloadTip;
+    if (!el) return;
+    el.textContent = '';
+    const b = document.createElement('b');
+    b.textContent = String(title || '');
+    el.appendChild(b);
+    if (sub) el.appendChild(document.createTextNode(` · ${sub}`));
+    el.classList.remove('on');
+    void el.offsetWidth;
+    el.classList.add('on');
+    clearTimeout(this._autoReloadT);
+    this._autoReloadT = setTimeout(() => el.classList.remove('on'), 2000);
+  }
+
   /** 收起武器自动装填：屏幕中央提示（位置接近碎甲大字） */
   autoReloadNotice(weaponId) {
     const el = this.el.autoReloadTip;
@@ -338,22 +446,8 @@ export class HUD {
     this._buffTimer = setTimeout(() => el.classList.remove('show'), 1600);
   }
 
-  /** 调试：把 viewmodel 的运行时状态显示在遥测面板上（截图就能看到） */
-  setVmDebug(text) {
-    // index.html 里并没有 tVm 节点，原来这里一直是空操作（诊断从没显示出来过）。
-    // 首次调用时自建一个悬浮条，保证这段数据一定能截到。
-    if (!this.el.tVm) {
-      const d = document.createElement('div');
-      d.id = 'tVm';
-      d.style.cssText = 'position:fixed;top:6px;left:50%;transform:translateX(-50%);z-index:9999;'
-        + 'font:11px/1.5 ui-monospace,Menlo,monospace;color:#5ff;background:rgba(0,0,0,.62);'
-        + 'padding:3px 10px;border-radius:5px;pointer-events:none;white-space:nowrap;'
-        + 'letter-spacing:.02em';
-      document.body.appendChild(d);
-      this.el.tVm = d;
-    }
-    this.el.tVm.textContent = text;
-  }
+  /** 保留接口兼容调用方，不再在游戏画面顶部渲染调试参数条 */
+  setVmDebug() {}
 
   addSkull() {
     this.skulls = Math.min(6, this.skulls + 1);
@@ -420,17 +514,42 @@ export class HUD {
     this._chBase = cfg;
   }
 
-  /** 准心：按武器换样式，开镜时隐藏 */
-  setCrosshair(weapon, ads) {
+  /** 每枚瞄具独立的开镜准心配置（样式 + 颜色） */
+  setOpticReticles(map) {
+    this._opticReticles = normalizeOpticReticles(map);
+    this._lastOptRetKey = '';
+  }
+
+  /** 准心：按武器与定制瞄具换样式，开镜时切换对应镜面准心 */
+  setCrosshair(weapon, ads, optic = null) {
     const el = document.getElementById('crosshair');
     if (!el) return;
     if (weapon !== this._lastWeapon) {
       this._lastWeapon = weapon;
       this.applyCrosshair((this._chMap && this._chMap[weapon]) || this._chFallback || this._chBase);
     }
-    el.classList.toggle('ads-ar', !!ads && weapon === 'ar');
-    el.classList.toggle('ads-smg', !!ads && weapon === 'smg');
-    el.classList.toggle('ads-shotgun', !!ads && weapon === 'shotgun');
+    const on = !!ads;
+    const opt = optic || ((weapon === 'ar' || weapon === 'prowler') ? '1x' : (weapon === 'smg' || weapon === 'havoc') ? '2x' : null);
+    const hasCustom = weapon === 'ar' || weapon === 'prowler' || weapon === 'smg' || weapon === 'havoc';
+    const useOptRet = on && hasCustom && !!opt;
+    el.classList.toggle('ads-optic', useOptRet);
+    el.classList.remove('ads-iron', 'ads-ar', 'ads-smg', 'ads-3x');
+    el.classList.toggle('ads-shotgun', on && weapon === 'shotgun');
+    if (useOptRet) {
+      let box = el.querySelector('.opt-ret');
+      if (!box) {
+        box = document.createElement('div');
+        box.className = 'opt-ret';
+        box.style.cssText = 'position:absolute;left:-22px;top:-22px;width:44px;height:44px;pointer-events:none;';
+        el.appendChild(box);
+      }
+      const cfg = (this._opticReticles && this._opticReticles[opt]) || DEFAULT_OPTIC_RETICLES[opt] || DEFAULT_OPTIC_RETICLES['1x'];
+      const key = `${cfg.style}|${cfg.color}|${cfg.size}|${cfg.thick}|${cfg.showScale ? 1 : 0}|${cfg.scaleColor}|${cfg.scaleSize}|${cfg.scaleThick}`;
+      if (key !== this._lastOptRetKey) {
+        this._lastOptRetKey = key;
+        box.innerHTML = renderOpticReticleSvg(cfg, 44);
+      }
+    }
   }
 
   update(player, dt, aliveCount) {
@@ -444,34 +563,36 @@ export class HUD {
       this.fpsFrames = 0;
     }
 
-    // 生命
+    // 生命（脏检查跳过未变化 DOM 写入，降低 Chromium 样式/重排开销）
     const hpFrac = Math.max(0, Math.min(1, player.hp / 100));
-    this.el.hp.textContent = Math.round(player.hp);
-    this.el.hpfill.style.width = `${(hpFrac * 100).toFixed(1)}%`;
+    this._setText('hp', this.el.hp, Math.round(player.hp));
+    this._setStyle('hpW', this.el.hpfill, 'width', `${(hpFrac * 100).toFixed(1)}%`);
     const shFrac = Math.max(0, Math.min(1, (player.shield || 0) / (player.maxShield || 100)));
-    if (this.el.shieldfill) this.el.shieldfill.style.width = `${(shFrac * 100).toFixed(1)}%`;
-    this.el.hpfill.classList.toggle('low', hpFrac < 0.34);
-    this.el.damage.style.opacity = (player.damageFlash * 0.9).toFixed(2);
+    this._setStyle('shW', this.el.shieldfill, 'width', `${(shFrac * 100).toFixed(1)}%`);
+    const lowHp = hpFrac < 0.34;
+    if (this._c.hpLow !== lowHp) { this._c.hpLow = lowHp; this.el.hpfill.classList.toggle('low', lowHp); }
+    this._setStyle('dmgOp', this.el.damage, 'opacity', (player.damageFlash * 0.9).toFixed(2));
 
     // 左上角遥测：只保留速度
     const sp = player.horizontalSpeed;
-    this.el.tSpeed.textContent = sp.toFixed(1);
-    this.el.tSpeedBar.style.width = `${Math.min(100, (sp / 13) * 100).toFixed(1)}%`;
-    this.el.tSpeed.className = `tbig${player.state === 'wallrun' ? ' wall' : player.state === 'slide' ? ' slide' : ''}`;
+    this._setText('tSp', this.el.tSpeed, sp.toFixed(1));
+    this._setStyle('tSpW', this.el.tSpeedBar, 'width', `${Math.min(100, (sp / 13) * 100).toFixed(1)}%`);
+    const spCls = `tbig${player.state === 'wallrun' ? ' wall' : player.state === 'slide' ? ' slide' : ''}`;
+    if (this._c.tSpC !== spCls) { this._c.tSpC = spCls; this.el.tSpeed.className = spCls; }
     if (this.el.tPos && player.pos) {
-      this.el.tPos.textContent = `${player.pos.x.toFixed(1)}, ${player.pos.y.toFixed(1)}, ${player.pos.z.toFixed(1)}`;
+      this._setText('tPos', this.el.tPos, `${player.pos.x.toFixed(1)}, ${player.pos.y.toFixed(1)}, ${player.pos.z.toFixed(1)}`);
     }
 
-    if (aliveCount !== undefined && this.el.alivecount) this.el.alivecount.textContent = aliveCount;
+    if (aliveCount !== undefined) this._setText('alive', this.el.alivecount, aliveCount);
 
     // 顶部数据条
     if (player.stats) {
       const st = player.stats;
-      if (this.el.stShots) this.el.stShots.textContent = st.shots;
-      if (this.el.stDamage) this.el.stDamage.textContent = Math.round(this.damageDealt);
-      if (this.el.stHeads) this.el.stHeads.textContent = st.heads;
-      if (this.el.stKills) this.el.stKills.textContent = this.kills;
-      if (this.el.stAcc) this.el.stAcc.textContent = st.shots > 0 ? `${Math.round((st.hits / st.shots) * 100)}%` : '0%';
+      this._setText('stS', this.el.stShots, st.shots);
+      this._setText('stD', this.el.stDamage, Math.round(this.damageDealt));
+      this._setText('stH', this.el.stHeads, st.heads);
+      this._setText('stK', this.el.stKills, this.kills);
+      this._setText('stA', this.el.stAcc, st.shots > 0 ? `${Math.round((st.hits / st.shots) * 100)}%` : '0%');
     }
 
     // combo 淡出

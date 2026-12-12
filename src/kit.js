@@ -9,30 +9,24 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
  *   Kenney Starter-Kit-FPS           → 平台 / 矮墙 / 飞行敌人
  * 全部 CC0，可直接分发。
  */
-const FILES = [
-  'building-small-a', 'building-small-b', 'building-small-c', 'building-small-d', 'building-garage',
-  'road-straight', 'road-straight-lightposts', 'road-intersection', 'road-corner',
-  'pavement', 'pavement-fountain', 'grass-trees', 'grass-trees-tall',
-  'character', 'enemy-flying', 'platform-large', 'wall-low', 'Soldier',
-];
-
+// 仅加载运行时实际使用的角色模型（优先 Soldier.glb，失败时才回落 character.glb），
+// 避免启动时把 16 个未使用的 Kenney 场景 GLB 全部读入内存与显存。
 let cachePromise = null;
 
 export function loadKit(base = './assets/kit/') {
   if (cachePromise) return cachePromise;
   const loader = new GLTFLoader();
-  cachePromise = Promise.all(
-    FILES.map((name) => new Promise((resolve) => {
-      loader.load(
-        `${base}${name}.glb`,
-        (gltf) => resolve([name, gltf]),
-        undefined,
-        () => resolve([name, null])
-      );
-    }))
-  ).then((pairs) => {
-    const kit = {};
-    for (const [name, gltf] of pairs) kit[name] = gltf;
+  const loadOne = (name) => new Promise((resolve) => {
+    loader.load(
+      `${base}${name}.glb`,
+      (gltf) => resolve(gltf),
+      undefined,
+      () => resolve(null)
+    );
+  });
+  cachePromise = loadOne('Soldier').then(async (soldier) => {
+    const kit = { Soldier: soldier };
+    if (!soldier) kit.character = await loadOne('character');
     return kit;
   }).catch(() => ({}));
   return cachePromise;

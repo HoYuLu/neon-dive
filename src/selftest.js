@@ -100,7 +100,7 @@ export async function runSelfTest({ player, weapons, enemies, physics, input, ke
   const slideSp = player.horizontalSpeed;
   add('slide', slideState === 'slide' && slideSp > preSlide,
     `state=${slideState} ${preSlide.toFixed(2)}→${slideSp.toFixed(2)} m/s (hold ${MOVE.slideHoldSpeed})`);
-  add('slide-fov', player.fov > MOVE.fovBase + 4, `fov ${player.fov.toFixed(1)} (base ${MOVE.fovBase})`);
+  add('slide-fov', Math.abs(player.fov - player.fovBase) < 0.01, `fov ${player.fov.toFixed(1)} (fixed ${player.fovBase})`);
   add('slide-pose', player.height < MOVE.heightStand - 0.2, `height ${player.height.toFixed(2)}`);
   clearInput(input, keys);
   await waitTime(400);

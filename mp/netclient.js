@@ -18,10 +18,15 @@ export class NetClient {
     this._pingTimer = 0;
     this._manualClose = false;
     this._lastPingSent = 0;
-    // 服务端设了 MP_PASSWORD 时，地址里的 ?k= 会随 JOIN 一起发送
+    /** 房间偏好：重连时原样重发，掉线回来还能回到同一间房 */
+    this.roomOpts = null;
+    // 服务端设了 MP_PASSWORD 时，口令会随首帧一起发送（与入口层双写对齐）。
+    let savedKey = '';
+    try { savedKey = localStorage.getItem('mp.key') || ''; } catch { /* ignore */ }
+    if (!savedKey) { try { savedKey = sessionStorage.getItem('mp.key') || ''; } catch { /* ignore */ } }
     this.key = opts.key != null
       ? opts.key
-      : (new URLSearchParams(location.search).get('k') || '');
+      : (new URLSearchParams(location.search).get('k') || savedKey);
   }
 
   on(type, fn) {
@@ -31,6 +36,22 @@ export class NetClient {
     return () => set.delete(fn);
   }
 
+  /** 首帧：按房间偏好决定是建房、进指定房，还是走旧的自动加入 */
+  _joinMessage() {
+    const base = { name: this.name, ver: 1, key: this.key };
+    const r = this.roomOpts;
+    if (!r) return { t: C2S.JOIN, ...base };
+    if (r.mode === 'create') {
+      return {
+        t: C2S.CREATE_ROOM, ...base,
+        roomName: r.roomName || '',
+        mapId: r.mapId || 'city',
+        roomKey: r.roomKey || '',
+      };
+    }
+    return { t: C2S.JOIN_ROOM, ...base, roomId: r.roomId || '', roomKey: r.roomKey || '' };
+  }
+
   _emit(type, data) {
     const set = this._handlers.get(type);
     if (set) for (const fn of set) { try { fn(data); } catch (e) { console.error('[mp] handler', type, e); } }
@@ -38,8 +59,9 @@ export class NetClient {
     if (any) for (const fn of any) { try { fn({ t: type, data }); } catch { /* ignore */ } }
   }
 
-  connect(name) {
+  connect(name, roomOpts) {
     this.name = name || this.name || '玩家';
+    if (roomOpts !== undefined) this.roomOpts = roomOpts;
     this._manualClose = false;
     if (this.ws && (this.ws.readyState === 0 || this.ws.readyState === 1)) return;
 
@@ -53,7 +75,7 @@ export class NetClient {
 
     ws.onopen = () => {
       this.connected = true;
-      ws.send(JSON.stringify({ t: C2S.JOIN, name: this.name, ver: 1, key: this.key }));
+      ws.send(JSON.stringify(this._joinMessage()));
       for (const m of this._queue) ws.send(m);
       this._queue.length = 0;
       this._startPing();

@@ -33,6 +33,8 @@ export const BALLISTICS = {
   smg: { speed: 600, gravity: 4.0, body: 18, head: 22, leg: 15, range: 220 },
   shotgun: { speed: 350, gravity: 9.0, body: 12, head: 15, leg: 10, range: 120 },
   sniper: { speed: 500, gravity: 5.0, body: 150, head: 200, leg: 110, range: 320 },
+  prowler: { speed: 420, gravity: 7.0, body: 18, head: 22, leg: 15, range: 180 },
+  havoc: { speed: 650, gravity: 3.5, body: 20, head: 26, leg: 16, range: 240 },
   // 近战/激光：瞬时命中，服务端只做距离与预算校验（不参与弹道积分）
   knife: { speed: Infinity, gravity: 0, body: 50, head: 50, leg: 50, range: 3.2, melee: true },
   laser: { speed: Infinity, gravity: 0, body: 22, head: 30, leg: 18, range: 160, melee: true },
@@ -41,6 +43,10 @@ export const BALLISTICS = {
 /** 客户端 → 服务端 */
 export const C2S = {
   JOIN: 'join',
+  // ---- 房间（统一入口：进联机先拿列表，再创建或加入） ----
+  LIST_ROOMS: 'listRooms',
+  CREATE_ROOM: 'createRoom',
+  JOIN_ROOM: 'joinRoom',
   STATE: 'state',
   HIT: 'hit',            // 近战/激光（瞬时命中，本地判定 + 服务端校验）
   FIRE: 'fire',          // 枪械：只报出膛，落点由服务端完整弹丸模拟
@@ -58,6 +64,7 @@ export const C2S = {
 /** 服务端 → 客户端 */
 export const S2C = {
   WELCOME: 'welcome',
+  ROOM_LIST: 'roomList',
   PEER_JOIN: 'peerJoin',
   PEER_LEAVE: 'peerLeave',
   SNAPSHOT: 'snap',

@@ -12,13 +12,31 @@ import {
 
 // 注：原先这个 export 夹在两条 import 之间。规范允许，但会导致部分浏览器
 // 在解析模块依赖图时整条链报 "Failed to fetch dynamically imported module"。
-export const MP_BUILD = '2026-11-29T17:05+08 tick30';
+export const MP_BUILD = '2026-12-12T11:10+08 fix-projectile-iterator-v80';
+
+function readStore(k) {
+  try { const v = localStorage.getItem(k); if (v != null) return v; } catch { /* ignore */ }
+  try { return sessionStorage.getItem(k); } catch { /* ignore */ }
+  return null;
+}
+function writeStore(k, v) {
+  try { localStorage.setItem(k, v); } catch { /* ignore */ }
+  try { sessionStorage.setItem(k, v); } catch { /* ignore */ }
+}
+function delStore(k) {
+  try { localStorage.removeItem(k); } catch { /* ignore */ }
+  try { sessionStorage.removeItem(k); } catch { /* ignore */ }
+}
 
 const STATE_INTERVAL = 1000 / CLIENT_STATE_HZ;
 
 export function installMP(ctx) {
   const params = new URLSearchParams(location.search);
-  if (!params.has('mp')) return null;
+  // 模式由 sessionStorage 决定（URL 保持干净），?mp 保留为显式入口
+  let mode = null;
+  try { mode = localStorage.getItem('mp.mode'); } catch { /* ignore */ }
+  if (mode == null) { try { mode = sessionStorage.getItem('mp.mode'); } catch { /* ignore */ } }
+  if (!params.has('mp') && mode !== 'mp') return null;
 
   const { scene, player, weapons, hud, world, enemyList, audio, camera, tactical } = ctx;
 
@@ -107,9 +125,9 @@ export function installMP(ctx) {
 
   // ---------------------------------------------------------------- 完整弹丸
   // 枪械不再上报「我打中了谁」，只上报出膛点与方向；落点/伤害由服务端模拟。
-  setShotHook((o, d, wpn) => {
+  setShotHook((o, d, wpn, curse) => {
     if (!joined || !net.connected || player.dead) return;
-    net.send({ t: C2S.FIRE, o, d, wpn });
+    net.send({ t: C2S.FIRE, o, d, wpn, curse: curse || 'none' });
   });
 
   // 地图碰撞盒：服务端靠它做弹道求交（首个客户端上传即可，同图一致）
@@ -126,10 +144,8 @@ export function installMP(ctx) {
     }
     if (!boxes.length) return;
     worldSent = true;
-    // 地图由 URL 的 ?mp= 决定，和 world.js 构建地形用的是同一个来源，
-    // 所以「上报给服务端的碰撞盒」和「本地看到的场景」永远一致。
-    const q = new URLSearchParams(location.search);
-    const mapId = (q.get('mp') === '2' || q.get('map') === 'arena') ? 'arena' : 'city';
+    // 直接以 world.name 为准（与 URL ?mp=1|2|3 唯一绑定），确保上报给服务端的 mapId 与碰撞盒 100% 一致
+    const mapId = (world && world.name) || 'city';
     net.send({ t: C2S.WORLD, map: mapId, boxes });
   }
 
@@ -213,6 +229,20 @@ export function installMP(ctx) {
   });
 
   net.on(S2C.WELCOME, (m) => {
+    // 房间决定地图：地形是页面加载时一次构建好的，热切换代价太大，
+    // 所以地图不一致时直接带参数重载，并把「要进哪间房」记在 sessionStorage。
+    const wantMap = m.room && m.room.mapId;
+    const curMap = (world && world.name) || 'city';
+    if (wantMap && wantMap !== curMap) {
+      // 双写 mp.map / mp.pending，与入口层 & world.js 双读保持严格一致
+      writeStore('mp.map', wantMap);
+      writeStore('mp.pending', JSON.stringify({
+        mode: 'join', roomId: m.room.id, roomKey: (net.roomOpts && net.roomOpts.roomKey) || '',
+      }));
+      ui.setMsg('正在切换到「' + (m.room.mapLabel || wantMap) + '」…', true);
+      location.reload();
+      return;
+    }
     myId = m.id;
     joined = true;
     ui.hideConnect();
@@ -229,7 +259,8 @@ export function installMP(ctx) {
     // 按存活状态初始化；之后由 update() 每帧纠偏
     loadoutLockState = !player.dead;
     setLoadoutLocked(loadoutLockState);
-    if (hud?.killfeed) hud.killfeed(`◈ 已加入房间 #${myId}`, false);
+    delStore('mp.pending');
+    if (hud?.killfeed && m.room) hud.killfeed(`◈ ${m.room.name} · ${m.room.mapLabel}`, false);
     console.log('[mp] 已加入', myId, '延迟基准', net.rtt, '构建', MP_BUILD);
   });
 
@@ -282,7 +313,10 @@ export function installMP(ctx) {
         const before = (r.hp || 0) + (r.shield || 0);
         const after = (m.hp || 0) + (m.shield || 0);
         const dmg = Math.round(before - after);
-        if (dmg > 0) hud?.addDamage?.(dmg);          // 十字准心跳字
+        if (dmg > 0) {
+          hud?.addDamage?.(dmg);          // 十字准心跳字
+          weapons?.addWeaponDamage?.(m.weapon || weapons.current, dmg); // 累计 600 伤害武器升级
+        }
         if (m.type === 'break') {
           hud?.shieldBreak?.();
           audio?.playHit?.('break');
@@ -357,12 +391,14 @@ export function installMP(ctx) {
       hud?.showDeath?.(true);
       ui.setWaitingRespawn(false, 0);       // 不自动复活：等玩家点「恢复」
       setLoadoutLocked(false);              // 死亡 → 可以换枪
+      weapons?.resetReactive?.();           // 死亡重置 R-99 击杀进化档位
       if (weapons.viewModelRoot) weapons.viewModelRoot.visible = false;   // 模型立刻收起，不等复活
     }
     if (m.killer === myId) {
       hud?.addSkull?.();                 // 击杀骷髅头（与离线一致，最多叠 6 个）
       hud?.onKill?.(!!m.head);
       audio?.playKill?.();
+      weapons?.onKillReactive?.(m.weapon); // 按击杀所用武器独立升级（R-99 鳃片蓝光 / Prowler 液冷管自转）
       weapons?._grantFastReload?.(4000);  // 换弹圆圈 UI 由 _grantFastReload 内部驱动
     }
   });
@@ -481,10 +517,13 @@ export function installMP(ctx) {
     const msg = m && m.msg ? m.msg : '被服务器拒绝';
     net.close();
     joined = false;
+    delStore('mp.pending');
     ui._connecting = false;
+    if (ui.createBtn) ui.createBtn.disabled = false;
     if (ui.goBtn) { ui.goBtn.disabled = false; ui.goBtn.textContent = '连 接'; }
     ui.setMsg(msg);
     ui.setConnected(false);
+    ui.showConnect();
   });
 
   net.on('retry', () => ui.setConnected(false));
@@ -515,11 +554,11 @@ export function installMP(ctx) {
     requestRespawn();
   };
   // 连接按钮：拿昵称 → 连 WS → 开始上报世界
-  ui.onConnect((name) => {
+  ui.onConnect((name, roomOpts) => {
     unlockAudio('connect');
     try {
       net.name = name;
-      net.connect(name);
+      net.connect(name, roomOpts);
       startUpload();
     } catch (e) {
       console.error('[mp] 连接失败', e);
@@ -528,6 +567,20 @@ export function installMP(ctx) {
     }
   });
   ui.showConnect();
+
+  // 因为切地图而重载回来的：自动回到刚才那间房，不用再点一次（双读双清）
+  try {
+    const pending = readStore('mp.pending');
+    if (pending) {
+      const opts = JSON.parse(pending);
+      const nm = localStorage.getItem('mp.name') || '玩家';
+      if (ui.nameInput) ui.nameInput.value = nm;
+      ui.setMsg('正在回到房间…', true);
+      net.name = nm;
+      net.connect(nm, opts);
+      startUpload();
+    }
+  } catch { delStore('mp.pending'); }
 
   // ---------------------------------------------------------------- 工具
   function addRemote(p) {

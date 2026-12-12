@@ -6,6 +6,11 @@ import { acceleratedRaycast, computeBoundsTree } from '../vendor/three-mesh-bvh.
 THREE.BufferGeometry.prototype.computeBoundsTree = computeBoundsTree;
 THREE.Mesh.prototype.raycast = acceleratedRaycast;
 
+const GRID_CELL = 12;
+const INV_GRID_CELL = 1 / GRID_CELL;
+const GRID_OFF = 4096;
+const GRID_STRIDE = 8192;
+
 export class PhysicsWorld {
   constructor() {
     /** @type {Array<{min:number[],max:number[],tag:string,material?:string}>} */
@@ -27,6 +32,75 @@ export class PhysicsWorld {
     this._boxVersion = 0;
     this._nonMapBoxes = [];
     this._nonMapVersion = -1;
+    // 2D XZ 均匀空间网格索引：将 300~600 盒的 O(N) 线性扫描降至 O(局部邻近盒)
+    this._grid = new Map();
+    this._largeBoxes = [];
+    this._gridVersion = -1;
+    this._qStamp = 0;
+    this._tmpQuery = [];
+  }
+
+  _ensureGrid() {
+    if (this._gridVersion === this._boxVersion) return;
+    this._gridVersion = this._boxVersion;
+    this._grid.clear();
+    this._largeBoxes.length = 0;
+    for (let i = 0; i < this.boxes.length; i++) {
+      const b = this.boxes[i];
+      const cx0 = Math.floor(b.min[0] * INV_GRID_CELL);
+      const cx1 = Math.floor(b.max[0] * INV_GRID_CELL);
+      const cz0 = Math.floor(b.min[2] * INV_GRID_CELL);
+      const cz1 = Math.floor(b.max[2] * INV_GRID_CELL);
+      if ((cx1 - cx0 + 1) * (cz1 - cz0 + 1) > 16) {
+        this._largeBoxes.push(b);
+      } else {
+        for (let cx = cx0; cx <= cx1; cx++) {
+          const row = (cx + GRID_OFF) * GRID_STRIDE + GRID_OFF;
+          for (let cz = cz0; cz <= cz1; cz++) {
+            const k = row + cz;
+            let cell = this._grid.get(k);
+            if (!cell) { cell = []; this._grid.set(k, cell); }
+            cell.push(b);
+          }
+        }
+      }
+    }
+  }
+
+  /** 按 XZ 包围矩形查询候选碰撞盒（零临时 Set 分配，结果等价全表过滤） */
+  queryXZ(minX, minZ, maxX, maxZ, out = []) {
+    this._ensureGrid();
+    out.length = 0;
+    const stamp = ++this._qStamp;
+    const large = this._largeBoxes;
+    for (let i = 0; i < large.length; i++) {
+      const b = large[i];
+      if (maxX >= b.min[0] && minX <= b.max[0] && maxZ >= b.min[2] && minZ <= b.max[2]) {
+        b._qStamp = stamp;
+        out.push(b);
+      }
+    }
+    const cx0 = Math.floor(minX * INV_GRID_CELL);
+    const cx1 = Math.floor(maxX * INV_GRID_CELL);
+    const cz0 = Math.floor(minZ * INV_GRID_CELL);
+    const cz1 = Math.floor(maxZ * INV_GRID_CELL);
+    const grid = this._grid;
+    for (let cx = cx0; cx <= cx1; cx++) {
+      const row = (cx + GRID_OFF) * GRID_STRIDE + GRID_OFF;
+      for (let cz = cz0; cz <= cz1; cz++) {
+        const cell = grid.get(row + cz);
+        if (!cell) continue;
+        for (let i = 0; i < cell.length; i++) {
+          const b = cell[i];
+          if (b._qStamp === stamp) continue;
+          b._qStamp = stamp;
+          if (maxX >= b.min[0] && minX <= b.max[0] && maxZ >= b.min[2] && minZ <= b.max[2]) {
+            out.push(b);
+          }
+        }
+      }
+    }
+    return out;
   }
 
   /** 以中心+尺寸添加碰撞盒 */
@@ -163,47 +237,155 @@ export class PhysicsWorld {
   }
 
   query(min, max, out = []) {
+    this._ensureGrid();
     out.length = 0;
-    for (const b of this.boxes) if (PhysicsWorld.overlaps(min, max, b)) out.push(b);
+    const stamp = ++this._qStamp;
+    const large = this._largeBoxes;
+    for (let i = 0; i < large.length; i++) {
+      const b = large[i];
+      b._qStamp = stamp;
+      if (PhysicsWorld.overlaps(min, max, b)) out.push(b);
+    }
+    const cx0 = Math.floor(min[0] * INV_GRID_CELL);
+    const cx1 = Math.floor(max[0] * INV_GRID_CELL);
+    const cz0 = Math.floor(min[2] * INV_GRID_CELL);
+    const cz1 = Math.floor(max[2] * INV_GRID_CELL);
+    const grid = this._grid;
+    for (let cx = cx0; cx <= cx1; cx++) {
+      const row = (cx + GRID_OFF) * GRID_STRIDE + GRID_OFF;
+      for (let cz = cz0; cz <= cz1; cz++) {
+        const cell = grid.get(row + cz);
+        if (!cell) continue;
+        for (let i = 0; i < cell.length; i++) {
+          const b = cell[i];
+          if (b._qStamp === stamp) continue;
+          b._qStamp = stamp;
+          if (PhysicsWorld.overlaps(min, max, b)) out.push(b);
+        }
+      }
+    }
     return out;
   }
 
   /**
    * 射线 vs 世界。有地图网格时，地图部分直接打三角面（tag='map' 的 AABB 不参与），
-   * 其余动态/旧场景仍用 AABB。
+   * 纯 AABB 场景走 2D XZ 网格 DDA 步进（零中间数组分配，与全表扫描结果完全等价）。
    * @returns {{t:number, normal:number[], box:any, mesh?:THREE.Mesh}|null}
    */
   raycast(origin, dir, maxDist = 100, skipTag = null) {
-    const o = toVec(origin);
-    const d = toVec(dir);
-    const dl = Math.hypot(d[0], d[1], d[2]) || 1;
-    const dn = [d[0] / dl, d[1] / dl, d[2] / dl];
-    let best = null;
+    let ox, oy, oz, dx0, dy0, dz0;
+    if (Array.isArray(origin)) { ox = origin[0]; oy = origin[1]; oz = origin[2]; }
+    else if (origin) { ox = origin.x; oy = origin.y; oz = origin.z; }
+    else { ox = oy = oz = 0; }
+    if (Array.isArray(dir)) { dx0 = dir[0]; dy0 = dir[1]; dz0 = dir[2]; }
+    else if (dir) { dx0 = dir.x; dy0 = dir.y; dz0 = dir.z; }
+    else { dx0 = dy0 = dz0 = 0; }
+    const dl = Math.hypot(dx0, dy0, dz0) || 1;
+    const dx = dx0 / dl, dy = dy0 / dl, dz = dz0 / dl;
+    const invX = Math.abs(dx) < 1e-9 ? 0 : 1 / dx;
+    const invY = Math.abs(dy) < 1e-9 ? 0 : 1 / dy;
+    const invZ = Math.abs(dz) < 1e-9 ? 0 : 1 / dz;
+    const parX = invX === 0, parY = invY === 0, parZ = invZ === 0;
+
     let bestT = maxDist;
+    let bestBox = null;
+    let bestAxis = -1;
+    let bestSign = 0;
+
+    const testBox = (b) => {
+      if (skipTag && b.tag === skipTag) return;
+      const mn = b.min, mx = b.max;
+      let tmin = 0, tmax = bestT, axis = -1, sign = 0;
+      if (parX) { if (ox < mn[0] || ox > mx[0]) return; }
+      else {
+        let t1 = (mn[0] - ox) * invX, t2 = (mx[0] - ox) * invX, s = -1;
+        if (t1 > t2) { const tmp = t1; t1 = t2; t2 = tmp; s = 1; }
+        if (t1 > tmin) { tmin = t1; axis = 0; sign = s; }
+        if (t2 < tmax) tmax = t2;
+        if (tmin > tmax) return;
+      }
+      if (parY) { if (oy < mn[1] || oy > mx[1]) return; }
+      else {
+        let t1 = (mn[1] - oy) * invY, t2 = (mx[1] - oy) * invY, s = -1;
+        if (t1 > t2) { const tmp = t1; t1 = t2; t2 = tmp; s = 1; }
+        if (t1 > tmin) { tmin = t1; axis = 1; sign = s; }
+        if (t2 < tmax) tmax = t2;
+        if (tmin > tmax) return;
+      }
+      if (parZ) { if (oz < mn[2] || oz > mx[2]) return; }
+      else {
+        let t1 = (mn[2] - oz) * invZ, t2 = (mx[2] - oz) * invZ, s = -1;
+        if (t1 > t2) { const tmp = t1; t1 = t2; t2 = tmp; s = 1; }
+        if (t1 > tmin) { tmin = t1; axis = 2; sign = s; }
+        if (t2 < tmax) tmax = t2;
+        if (tmin > tmax) return;
+      }
+      if (axis >= 0 && tmin < bestT) {
+        bestT = tmin;
+        bestBox = b;
+        bestAxis = axis;
+        bestSign = sign;
+      }
+    };
+
     const skipMapBoxes = this.meshColliders.length > 0;
-    // 地图盒全部 tag='map' 时直接走缓存列表，避免每帧 16 条跑墙射线
-    // 反复遍历 4,000+ 个盒子。
-    let list = this.boxes;
     if (skipMapBoxes) {
       if (this._nonMapVersion !== this._boxVersion) {
         this._nonMapBoxes = this.boxes.filter((b) => b.tag !== 'map');
         this._nonMapVersion = this._boxVersion;
       }
-      list = this._nonMapBoxes;
-    }
-    for (const b of list) {
-      if (skipTag && b.tag === skipTag) continue;
-      const hit = rayBox(o, dn, b.min, b.max, bestT);
-      if (hit && hit.t < bestT) {
-        bestT = hit.t;
-        best = { t: hit.t, normal: hit.normal, box: b };
+      const list = this._nonMapBoxes;
+      for (let i = 0; i < list.length; i++) testBox(list[i]);
+    } else {
+      this._ensureGrid();
+      const large = this._largeBoxes;
+      for (let i = 0; i < large.length; i++) testBox(large[i]);
+      const stamp = ++this._qStamp;
+      let cx = Math.floor(ox * INV_GRID_CELL);
+      let cz = Math.floor(oz * INV_GRID_CELL);
+      const stepX = parX ? 0 : (dx > 0 ? 1 : -1);
+      const stepZ = parZ ? 0 : (dz > 0 ? 1 : -1);
+      const tDeltaX = stepX !== 0 ? Math.abs(GRID_CELL * invX) : Infinity;
+      const tDeltaZ = stepZ !== 0 ? Math.abs(GRID_CELL * invZ) : Infinity;
+      let tMaxX = stepX > 0 ? ((cx + 1) * GRID_CELL - ox) * invX
+        : stepX < 0 ? (cx * GRID_CELL - ox) * invX : Infinity;
+      let tMaxZ = stepZ > 0 ? ((cz + 1) * GRID_CELL - oz) * invZ
+        : stepZ < 0 ? (cz * GRID_CELL - oz) * invZ : Infinity;
+      const grid = this._grid;
+      let tEnter = 0;
+      while (tEnter <= bestT + 1e-6) {
+        const cell = grid.get((cx + GRID_OFF) * GRID_STRIDE + GRID_OFF + cz);
+        if (cell) {
+          for (let i = 0; i < cell.length; i++) {
+            const b = cell[i];
+            if (b._qStamp === stamp) continue;
+            b._qStamp = stamp;
+            testBox(b);
+          }
+        }
+        if (tMaxX < tMaxZ) {
+          tEnter = tMaxX;
+          tMaxX += tDeltaX;
+          cx += stepX;
+        } else {
+          tEnter = tMaxZ;
+          tMaxZ += tDeltaZ;
+          cz += stepZ;
+        }
       }
+    }
+
+    let best = null;
+    if (bestBox) {
+      const normal = [0, 0, 0];
+      normal[bestAxis] = bestSign;
+      best = { t: bestT, normal, box: bestBox };
     }
 
     if (this.meshColliders.length) {
       this._raycaster.set(
-        this._rayOrigin.set(o[0], o[1], o[2]),
-        this._rayDir.set(dn[0], dn[1], dn[2]),
+        this._rayOrigin.set(ox, oy, oz),
+        this._rayDir.set(dx, dy, dz),
       );
       this._raycaster.near = 0;
       this._raycaster.far = bestT;
@@ -213,8 +395,6 @@ export class PhysicsWorld {
         if (h.distance < bestT) {
           let normal = [0, 1, 0];
           if (h.face) {
-            // face.normal 是网格局部坐标；合并地图时变换已烘焙，但 apron/seam
-            // 等网格仍有旋转，统一转成世界法线，跑墙和反弹方向才不会歪。
             this._normalMatrix.getNormalMatrix(h.object.matrixWorld);
             this._hitNormal.copy(h.face.normal).applyNormalMatrix(this._normalMatrix).normalize();
             normal = [this._hitNormal.x, this._hitNormal.y, this._hitNormal.z];
@@ -248,14 +428,18 @@ export class PhysicsWorld {
     const p = toVec(pos);
     let best = null;
 
-    // 地图二（原自制 AABB 地图）：使用早期的纯 AABB 贴墙探测，不限制墙高。
+    // 地图二（原自制 AABB 地图）：使用早期的纯 AABB 贴墙探测，不限制墙高上限。
     // 这样两侧 12m 玻璃幕墙走廊和楼体都能跑墙，且不触发地图一的平整推挤。
+    // 跳过 floor / stair，并要求墙顶至少高出脚底胸肩高度，避免上楼梯起跳把前方台阶当墙弹飞。
     if (this.legacy) {
-      const yMin = p[1] + 0.25;
+      const yMin = p[1] + Math.max(1.35, height * 0.78);
       const yMax = p[1] + height - 0.25;
-      for (const b of this.boxes) {
+      const span = radius + reach + 0.05;
+      const nearby = this.queryXZ(p[0] - span, p[2] - span, p[0] + span, p[2] + span, this._tmpQuery);
+      for (let i = 0; i < nearby.length; i++) {
+        const b = nearby[i];
         if (b.max[1] < yMin || b.min[1] > yMax) continue;
-        if (b.tag === 'floor') continue;
+        if (b.tag === 'floor' || b.tag === 'stair') continue;
         const inZ = p[2] + radius > b.min[2] && p[2] - radius < b.max[2];
         const inX = p[0] + radius > b.min[0] && p[0] - radius < b.max[0];
         if (inZ) {
@@ -316,12 +500,12 @@ export class PhysicsWorld {
     }
     if (best) return best;
 
-    // 兜底：只给低矮栏杆/围栏用 AABB，跳过建筑内部大填充盒。
-    const yMin = p[1] + 0.25;
+    // 兜底：只给足够高的矮墙/围栏用 AABB，跳过楼梯、低台阶与建筑内部大填充盒。
+    const yMin = p[1] + Math.max(1.35, height * 0.78);
     const yMax = p[1] + height - 0.25;
     for (const b of this.boxes) {
       if (b.max[1] < yMin || b.min[1] > yMax) continue;
-      if (b.tag === 'floor') continue;
+      if (b.tag === 'floor' || b.tag === 'stair') continue;
       if (b.max[1] - b.min[1] > 4) continue;
       const inZ = p[2] + radius > b.min[2] && p[2] - radius < b.max[2];
       const inX = p[0] + radius > b.min[0] && p[0] - radius < b.max[0];
@@ -379,7 +563,9 @@ export class PhysicsWorld {
       const y1 = pos.y + height - 0.05;
       let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
       let any = false;
-      for (const b of this.boxes) {
+      const nearby = this.queryXZ(pos.x - radius, pos.z - radius, pos.x + radius, pos.z + radius, this._tmpQuery);
+      for (let i = 0; i < nearby.length; i++) {
+        const b = nearby[i];
         if (b.max[1] <= y0 || b.min[1] >= y1) continue;
         if (b.max[1] - pos.y < minTopAbove) continue;
         if (pos.x + radius <= b.min[0] + 1e-3 || pos.x - radius >= b.max[0] - 1e-3 ||
@@ -432,7 +618,8 @@ export class PhysicsWorld {
     const p = toVec(pos);
     const min = [p[0] - radius, p[1] + 0.02, p[2] - radius];
     const max = [p[0] + radius, p[1] + height - 0.02, p[2] + radius];
-    for (const b of this.boxes) if (PhysicsWorld.overlaps(min, max, b)) return false;
+    const nearby = this.queryXZ(min[0], min[2], max[0], max[2], this._tmpQuery);
+    for (let i = 0; i < nearby.length; i++) if (PhysicsWorld.overlaps(min, max, nearby[i])) return false;
     return true;
   }
 }

@@ -13,6 +13,13 @@ export const CROUCH_MODES = [
   { id: 'toggle', label: '切换', desc: '按一下蹲下/滑铲，再按一下站起' },
 ];
 
+/** 可选地图列表（开始界面地图卡片与 URL 参数共用） */
+export const MAPS = [
+  { id: 'city', label: '无限城', tag: 'CITY', desc: '400m 环绕现代都市 · 空中连廊与双层磁悬浮' },
+  { id: 'arena', label: '晴空竞技场', tag: 'SOLARIS · 8P', desc: '120m 明亮八人联机图 · 四色分区与立体环廊' },
+  { id: 'harbor', label: '黄昏港湾', tag: 'PIER-09', desc: '180m 海岸黄昏码头 · 龙门吊狙击与集装箱迷宫', isNew: true },
+];
+
 /** 战术技能：钩锁 / 穿越门（默认 T） */
 export const TACTICALS = [
   { id: 'grapple', label: '钩锁', desc: 'Pathfinder 钩锁：命中后拉向目标点' },
@@ -24,19 +31,20 @@ export const BIND_DEFS = [
   { id: 'back', label: '后退', def: 'KeyS' },
   { id: 'left', label: '左移', def: 'KeyA' },
   { id: 'right', label: '右移', def: 'KeyD' },
-  { id: 'jump', label: '跳跃 / 二段跳', def: 'Space' },
+  { id: 'jump', label: '跳跃 / 二段跳', def: 'Space', alt: 'WheelDown' },
   { id: 'crouch', label: '滑铲 / 下蹲', def: 'KeyC' },
   { id: 'sprint', label: '冲刺', def: 'ShiftLeft' },
   { id: 'scopeZoom', label: '狙击镜倍率', def: 'ShiftLeft' },
   { id: 'reload', label: '换弹', def: 'KeyR' },
-  { id: 'swap', label: '切换武器', def: 'KeyQ' },
+  { id: 'swap', label: '切换武器', def: 'KeyT' },
   { id: 'slot1', label: '主武器 1', def: 'Digit1' },
   { id: 'slot2', label: '主武器 2', def: 'Digit2' },
   { id: 'slot3', label: '近战武器', def: 'Digit3' },
-  { id: 'quickMelee', label: '快速近战', def: 'KeyF' },
+  { id: 'quickMelee', label: '快速近战', def: 'KeyV' },
   { id: 'ads', label: '开镜', def: 'Mouse2' },
-  { id: 'tactical', label: '战术技能', def: 'KeyT' },
-  { id: 'inspect', label: '检视武器', def: 'KeyV' },
+  { id: 'tactical', label: '战术技能', def: 'KeyQ' },
+  { id: 'fireMode', label: '切换开火模式', def: 'KeyB' },
+  { id: 'inspect', label: '检视武器', def: 'KeyF' },
 ];
 
 export const ADS_MODES = [
@@ -100,12 +108,99 @@ export function padButtonLabel(idx) {
 
 /** 可携带的枪械（设置里最多选两把） */
 export const FIREARMS = [
-  { id: 'ar', label: 'R-99', desc: '全自动步枪' },
-  { id: 'smg', label: 'NEMESIS', desc: '四连发能量枪' },
+  { id: 'ar', label: 'R-99', desc: '全自动冲锋枪 · 30 发 · SMG' },
+  { id: 'smg', label: 'NEMESIS', desc: '四连发能量步枪 · 32 发 · AR' },
   { id: 'shotgun', label: 'PEACEKEEPER', desc: '10 弹丸霰弹枪' },
   { id: 'sniper', label: 'KRABER', desc: '栓动狙击枪 · 4 发弹匣' },
-  { id: 'laser', label: 'CHARGERIFLE', desc: '蓄力激光枪 · 6 发 · Sniper Ammo' },
+  { id: 'laser', label: 'CHARGERIFLE', desc: '蓄力激光枪 · 8 发 · Sniper Ammo' },
+  { id: 'prowler', label: 'PROWLER', desc: '五连发冲锋枪 · 35 发 · SMG' },
+  { id: 'havoc', label: 'HAVOC', desc: '蓄力全自动步枪 · 32 发 · AR' },
 ];
+
+/** 定制武器：可选瞄具（SMG：R-99/猎兽 支持机瞄/1×/2×；AR：复仇女神/哈沃克 支持 1×/2×/3×） */
+export const WEAPON_OPTICS = {
+  ar: ['iron', '1x', '2x'],
+  prowler: ['iron', '1x', '2x'],
+  smg: ['1x', '2x', '3x'],
+  havoc: ['1x', '2x', '3x'],
+};
+
+export const DEFAULT_WEAPON_OPTIC = {
+  ar: '1x',
+  prowler: '1x',
+  smg: '3x',
+  havoc: '2x',
+};
+
+export const DEFAULT_WEAPON_CURSE = {
+  ar: 'stock',
+  smg: 'barrel',
+  shotgun: 'none',
+  sniper: 'stock',
+  laser: 'stock',
+  prowler: 'stock',
+  havoc: 'barrel',
+};
+
+export const OPTIC_SPECS = {
+  iron: { id: 'iron', label: '机瞄', desc: '原生机瞄导轨 · 1.12× 视野', adsFov: 78, adsZoom: 1.12, adsSensScale: 1.0 },
+  '1x': { id: '1x', label: '1× 镜', desc: '单倍红点瞄具 · 1.25× 视野', adsFov: 70, adsZoom: 1.25, adsSensScale: 1.0 },
+  '2x': { id: '2x', label: '2× 镜', desc: '二倍全息蓝 V · 2.0× 视野', adsFov: 44, adsZoom: 2.0, adsSensScale: 0.85 },
+  '3x': { id: '3x', label: '3× 镜', desc: '三倍游侠瞄具 · 3.0× 视野', adsFov: 29, adsZoom: 3.0, adsSensScale: 0.68 },
+};
+
+/** 弹匣 / 枪托 的单枪弹容量增减幅度 */
+export const CURSE_MAG_DELTA = {
+  shotgun: 1,
+  sniper: 1,
+  laser: 2,
+  smg: 4,
+  ar: 5,
+  prowler: 5,
+  havoc: 5,
+};
+
+/** 诅咒配件（每把武器最多选 1 个，也支持不选 none） */
+export const CURSED_ATTACHMENTS = [
+  { id: 'none', label: '无配件', weapons: null, buff: '保持原厂属性', curse: '无负面效果' },
+  { id: 'laser', label: '激光', weapons: ['ar', 'prowler'], buff: '换弹时间 ×0.7', curse: '开镜后座 ×1.5 · 增加开镜抖动' },
+  { id: 'barrel', label: '枪管', weapons: ['smg', 'havoc'], buff: '爆头伤害 +2', curse: '腰射散布 ×1.3' },
+  { id: 'mag', label: '弹匣', weapons: null, buff: '弹容量提升', curse: '换弹时间 ×1.2' },
+  { id: 'stock', label: '枪托', weapons: null, buff: '持枪不减移速 · 开镜=原持枪移速', curse: '弹容量减少' },
+];
+
+export function cursedAttachmentsFor(weaponId) {
+  return CURSED_ATTACHMENTS.filter((a) => !a.weapons || a.weapons.includes(weaponId));
+}
+
+export function defaultWeaponMods() {
+  const out = {};
+  for (const f of FIREARMS) {
+    out[f.id] = {
+      optic: DEFAULT_WEAPON_OPTIC[f.id] || null,
+      curse: DEFAULT_WEAPON_CURSE[f.id] || 'none',
+    };
+  }
+  return out;
+}
+
+export function normalizeWeaponMods(raw) {
+  const out = defaultWeaponMods();
+  if (!raw || typeof raw !== 'object') return out;
+  for (const f of FIREARMS) {
+    const entry = raw[f.id];
+    if (!entry || typeof entry !== 'object') continue;
+    const allowedOptics = WEAPON_OPTICS[f.id];
+    if (allowedOptics) {
+      out[f.id].optic = allowedOptics.includes(entry.optic) ? entry.optic : DEFAULT_WEAPON_OPTIC[f.id];
+    } else {
+      out[f.id].optic = null;
+    }
+    const allowedCurses = cursedAttachmentsFor(f.id).map((a) => a.id);
+    out[f.id].curse = allowedCurses.includes(entry.curse) ? entry.curse : 'none';
+  }
+  return out;
+}
 
 /** 弹道模式：即时命中 / 视觉弹丸 / 完整弹丸 */
 export const BALLISTICS_MODES = [
@@ -151,6 +246,28 @@ export const BAT_COLORS = [
   { id: 'toxic', label: '酸绿', desc: '绿黑涂装', hex: '#79ff8f' },
   { id: 'amber', label: '琥珀', desc: '金黑涂装', hex: '#ffc247' },
   { id: 'violet', label: '紫罗兰', desc: '紫黑涂装', hex: '#b879ff' },
+];
+
+/** Prowler 猎兽换色皮肤：原版 + 解包自带 rt01 / rt02 两套换色贴图 */
+export const PROWLER_SKINS = [
+  { id: 'original', label: '白日做梦', desc: '原版', hex: '#8b6647' },
+  { id: 'rt01', label: '致命分神', desc: '换色 1', hex: '#8c8976' },
+  { id: 'rt02', label: '液冷式', desc: '换色 2', hex: '#6d4c96' },
+];
+
+/** R-99 换色皮肤：刀刃(冰蓝光) / 革命者(淡黄光) / 神秘线圈(七彩随机流光) */
+export const R99_SKINS = [
+  { id: 'original', label: '刀刃', desc: '冰蓝流光', hex: '#58a8ff' },
+  { id: 'rt01', label: '革命者', desc: '淡黄流光', hex: '#ffe67a' },
+  { id: 'rt02', label: '神秘线圈', desc: '七彩流光', hex: 'linear-gradient(135deg,#ff4d6d,#ffd166,#06d6a0,#4cc9f0,#b5179e)' },
+];
+
+/** 和平捍卫者神话换色皮肤：原版 + rt01/rt02/rt03 */
+export const PEACEKEEPER_SKINS = [
+  { id: 'original', label: '原版', desc: '铁灰暗金', hex: '#6c6656' },
+  { id: 'rt01', label: '换色 1', desc: '冷灰银白', hex: '#8b9099' },
+  { id: 'rt02', label: '换色 2', desc: '暗紫金属', hex: '#6c5a8a' },
+  { id: 'rt03', label: '换色 3', desc: '暗红青铜', hex: '#8a4c3e' },
 ];
 
 export function parseResolution(value) {
@@ -233,10 +350,103 @@ export function normalizeCrosshairs(value, fallback) {
   return out;
 }
 
+/** 瞄具开镜准心：支持 机瞄 / 1× / 2× / 3× 各自独立定制样式与颜色 */
+export const OPTIC_RETICLE_KEYS = ['iron', '1x', '2x', '3x'];
+export const OPTIC_RETICLE_LABELS = { iron: '机瞄', '1x': '1× 镜', '2x': '2× 镜', '3x': '3× 镜' };
+export const OPTIC_RETICLE_STYLES = [
+  { id: 'dot', label: '圆点' },
+  { id: 'chevron', label: '倒 V' },
+  { id: 'cross', label: '精致十字' },
+  { id: 'ring', label: '圆环点' },
+  { id: 'none', label: '无准心' },
+];
+export const DEFAULT_OPTIC_RETICLES = {
+  iron: { style: 'dot', color: '#8ff8ff', size: 1.0, thick: 1.0, showScale: false, scaleColor: '#4fe3ff', scaleSize: 1.0, scaleThick: 1.0 },
+  '1x': { style: 'dot', color: '#ff3b52', size: 1.0, thick: 1.0, showScale: false, scaleColor: '#4fe3ff', scaleSize: 1.0, scaleThick: 1.0 },
+  '2x': { style: 'chevron', color: '#4fd8ff', size: 1.0, thick: 1.0, showScale: false, scaleColor: '#4fe3ff', scaleSize: 1.0, scaleThick: 1.0 },
+  '3x': { style: 'dot', color: '#ff4b66', size: 1.0, thick: 1.0, showScale: true, scaleColor: '#ff4d4d', scaleSize: 2.0, scaleThick: 1.5 },
+};
+
+const clampNum = (v, lo, hi, fb) => {
+  if (v === null || v === undefined || v === '') return fb;
+  const n = Number(v);
+  return Number.isFinite(n) ? Math.max(lo, Math.min(hi, n)) : fb;
+};
+
+export function normalizeOpticReticles(raw) {
+  const out = {};
+  for (const k of OPTIC_RETICLE_KEYS) {
+    const def = DEFAULT_OPTIC_RETICLES[k];
+    const src = raw && typeof raw === 'object' ? raw[k] : null;
+    const rawStyle = src && src.style === 'ranger' ? 'chevron' : (src && src.style);
+    const style = OPTIC_RETICLE_STYLES.some((s) => s.id === rawStyle) ? rawStyle : def.style;
+    const color = src && /^#[0-9a-f]{6}$/i.test(src.color || '') ? src.color : def.color;
+    const size = clampNum(src && src.size, 0.5, 2.0, def.size);
+    const thick = clampNum(src && src.thick, 0.5, 2.5, def.thick);
+    const showScale = k === '3x'
+      ? (src && typeof src.showScale === 'boolean' ? src.showScale : def.showScale)
+      : false;
+    const scaleColor = src && /^#[0-9a-f]{6}$/i.test(src.scaleColor || '') ? src.scaleColor : def.scaleColor;
+    const scaleSize = clampNum(src && src.scaleSize, 0.5, 2.0, def.scaleSize);
+    const scaleThick = clampNum(src && src.scaleThick, 0.5, 2.5, def.scaleThick);
+    out[k] = { style, color, size, thick, showScale, scaleColor, scaleSize, scaleThick };
+  }
+  return out;
+}
+
+/** 统一渲染瞄具开镜准心 SVG（中心准心样式/大小/粗细/颜色 与 3× 游侠刻度开关/大小/粗细/颜色 完全独立） */
+export function renderOpticReticleSvg(cfg, size = 44) {
+  const style = (cfg && cfg.style === 'ranger') ? 'chevron' : ((cfg && cfg.style) || 'dot');
+  const c = (cfg && /^#[0-9a-f]{6}$/i.test(cfg.color || '')) ? cfg.color : '#ff3b52';
+  const rSz = clampNum(cfg && cfg.size, 0.5, 2.0, 1.0);
+  const rTh = clampNum(cfg && cfg.thick, 0.5, 2.5, 1.0);
+  const showScale = !!(cfg && (cfg.showScale || cfg.style === 'ranger'));
+  const scCol = (cfg && /^#[0-9a-f]{6}$/i.test(cfg.scaleColor || '')) ? cfg.scaleColor : '#4fe3ff';
+  const scSz = clampNum(cfg && cfg.scaleSize, 0.5, 2.0, 1.0);
+  const scTh = clampNum(cfg && cfg.scaleThick, 0.5, 2.5, 1.0);
+  const glowC = `filter:drop-shadow(0 0 4px ${c})`;
+  const glowS = `filter:drop-shadow(0 0 4px ${scCol})`;
+  let body = '';
+  if (showScale) {
+    // 3× 游侠独立刻度（水平细风偏线 + 中点短刻度 + 下方细竖线及三道渐短 BDC 测距刻度）
+    const sw = (1.2 * scTh).toFixed(2);
+    body += `<g transform="translate(22 22) scale(${scSz}) translate(-22 -22)">`
+      + `<path d="M6.5 22 H14.5 M29.5 22 H37.5 M10.5 21 V23 M33.5 21 V23 M22 28 V41 M19.2 31.5 H24.8 M20 36 H24 M20.7 40 H23.3" fill="none" stroke="${scCol}" stroke-width="${sw}" vector-effect="non-scaling-stroke" stroke-linecap="round" opacity="0.88" style="${glowS}"/>`
+      + `</g>`;
+  }
+  if (style !== 'none') {
+    let ret = '';
+    if (style === 'dot') {
+      const r = (2.4 * rSz * (0.65 + 0.35 * rTh)).toFixed(2);
+      ret = `<circle cx="22" cy="22" r="${r}" fill="${c}" style="${glowC}"/>`;
+    } else if (style === 'chevron') {
+      const sw = (2.0 * rTh).toFixed(2);
+      ret = `<g transform="translate(22 22) scale(${rSz}) translate(-22 -22)">`
+        + `<path d="M16.5 27.5 L22 22 L27.5 27.5" fill="none" stroke="${c}" stroke-width="${sw}" vector-effect="non-scaling-stroke" stroke-linecap="round" stroke-linejoin="round" style="${glowC}"/>`
+        + `</g>`;
+    } else if (style === 'cross') {
+      const sw = (1.8 * rTh).toFixed(2);
+      const dr = (1.5 * Math.sqrt(rTh)).toFixed(2);
+      ret = `<g transform="translate(22 22) scale(${rSz}) translate(-22 -22)">`
+        + `<path d="M22 10 V17 M22 27 V34 M10 22 H17 M27 22 H34" fill="none" stroke="${c}" stroke-width="${sw}" vector-effect="non-scaling-stroke" stroke-linecap="round" style="${glowC}"/>`
+        + `</g><circle cx="22" cy="22" r="${dr}" fill="${c}" style="${glowC}"/>`;
+    } else if (style === 'ring') {
+      const sw = (1.7 * rTh).toFixed(2);
+      const dr = (1.8 * Math.sqrt(rTh)).toFixed(2);
+      ret = `<g transform="translate(22 22) scale(${rSz}) translate(-22 -22)">`
+        + `<circle cx="22" cy="22" r="8" fill="none" stroke="${c}" stroke-width="${sw}" vector-effect="non-scaling-stroke" style="${glowC}"/>`
+        + `</g><circle cx="22" cy="22" r="${dr}" fill="${c}" style="${glowC}"/>`;
+    }
+    body += ret;
+  }
+  return `<svg viewBox="0 0 44 44" width="${size}" height="${size}" style="display:block;overflow:visible" aria-hidden="true">${body}</svg>`;
+}
+
 export const DEFAULT_SETTINGS = {
+  map: 'arena',        // 'city' | 'arena' | 'harbor'
   inputDevice: 'kbm',  // 'kbm' | 'pad'
-  sensitivity: 1.0,
-  sens180: 0,          // 转 180° 所需鼠标像素；>0 时优先于 sensitivity
+  sensitivity: 0.492,
+  sens180: 2902,       // 转 180° 所需鼠标像素；>0 时优先于 sensitivity
   dpi: 1600,           // 鼠标 DPI（设置里用 cm 显示 180° 距离）
   adsSensScale: 0.62,
   // ---- 手柄 ----
@@ -245,10 +455,10 @@ export const DEFAULT_SETTINGS = {
   padCurve: 'classic', // 'classic' | 'linear'
   padDeadzone: 0.15,   // 右摇杆死区
   padBinds: defaultPadBinds(),  // 手柄键位：动作 → buttons 索引
-  fov: 88,
+  fov: 115,
   volume: 0.85,
   ambientVolume: 1,
-  ballistics: 'visual',
+  ballistics: 'full',
   tactical: 'grapple',
   enemyFireRate: 1.0,
   enemySpeed: 1.0,
@@ -257,15 +467,26 @@ export const DEFAULT_SETTINGS = {
   enemyShield: 100,
   crosshair: { ...BASE_CROSSHAIR },
   crosshairs: Object.fromEntries(FIREARMS.map((f) => [f.id, { ...BASE_CROSSHAIR }])),
+  opticReticles: normalizeOpticReticles(null),
   invertY: false,
-  adsMode: 'toggle',
+  adsMode: 'hold',
   crouchMode: 'hold',
-  displayMode: 'windowed',
+  alwaysSprint: true,
+  displayMode: 'borderless',
   resolution: '1600x900',
   heirloom: 'hopscotch',
   batColor: 'original',
-  segmentedReload: false,
+  prowlerSkin: 'original',
+  r99Skin: 'original',
+  peacekeeperSkin: 'original',
+  segmentedReload: true,
+  // 默认配枪：R-99（id 'ar'）+ 复仇女神（id 'smg'）
+  // 注意 id 和显示名不是一回事：'ar' 的名字是 "R-99 // CUTTING EDGE"，
+  // 'smg' 的名字才是 NEMESIS。历史上按初版武器表定的 id，别被字面误导。
   loadout: ['ar', 'smg'],
+  /** 存档迁移版本：改动默认值时 +1，低于它的老存档会被升级一次（见 loadSettings） */
+  settingsRev: 2,
+  weaponMods: defaultWeaponMods(),
   binds: defaultBinds(),
 };
 
@@ -311,6 +532,7 @@ function merge(base, patch) {
       out[k] = patch[k];
     }
   }
+  if (!MAPS.some((m) => m.id === out.map)) out.map = 'city';
   if (!ADS_MODES.some((m) => m.id === out.adsMode)) out.adsMode = 'toggle';
   if (!INPUT_DEVICES.some((m) => m.id === out.inputDevice)) out.inputDevice = 'kbm';
   if (!PAD_CURVES.some((m) => m.id === out.padCurve)) out.padCurve = 'classic';
@@ -325,9 +547,15 @@ function merge(base, patch) {
   out.resolution = normalizeResolution(out.resolution);
   if (!HEIRLOOMS.some((m) => m.id === out.heirloom)) out.heirloom = 'hopscotch';
   if (!BAT_COLORS.some((m) => m.id === out.batColor)) out.batColor = 'original';
+  if (!PROWLER_SKINS.some((m) => m.id === out.prowlerSkin)) out.prowlerSkin = 'original';
+  if (!R99_SKINS.some((m) => m.id === out.r99Skin)) out.r99Skin = 'original';
+  if (!PEACEKEEPER_SKINS.some((m) => m.id === out.peacekeeperSkin)) out.peacekeeperSkin = 'original';
   out.loadout = normalizeLoadout(out.loadout);
+  out.weaponMods = normalizeWeaponMods(out.weaponMods);
   out.crosshair = normalizeCrosshair(out.crosshair, BASE_CROSSHAIR);
   out.crosshairs = normalizeCrosshairs(out.crosshairs, out.crosshair);
+  out.opticReticles = normalizeOpticReticles(out.opticReticles);
+  out.alwaysSprint = !!out.alwaysSprint;
   out.segmentedReload = !!out.segmentedReload;
   out.enemyCount = Math.max(1, Math.min(16, Math.round(Number(out.enemyCount) || 7)));
   out.enemyHp = Math.max(10, Math.min(1000, Math.round(Number(out.enemyHp) || 100)));
@@ -352,13 +580,27 @@ export function loadSettings() {
       }
       return clone(DEFAULT_SETTINGS);
     }
-    const loaded = merge(DEFAULT_SETTINGS, JSON.parse(raw));
+    const saved = JSON.parse(raw);
+    const loaded = merge(DEFAULT_SETTINGS, saved);
     // 补齐新增的绑定（旧存档里没有 slot1/2/3、inspect 时回落到默认）
     for (const a of BIND_DEFS) {
       const cur = loaded.binds[a.id];
       if (!Array.isArray(cur) || !cur.length || !cur[0]) {
         loaded.binds[a.id] = [a.def, cur && cur[1] ? cur[1] : null];
       }
+    }
+    // ---- 存档迁移 ----
+    // rev 2：默认配枪从「R-99 + 哈沃克」改为「R-99 + 复仇女神」。
+    // 只在老存档仍是旧默认值时升级，玩家自己改过的配置不动。
+    // 判定依据是值本身，不是时间——所以「主动选了 ar+havoc」的玩家也会被换成新默认，
+    // 这是刻意的：默认值变了就该以新默认为准，玩家想要哈沃克在设置里再选一次即可。
+    // 判断依据必须是**原始存档**的 settingsRev，不能用 loaded。
+    // DEFAULT_SETTINGS 里已经有 settingsRev: 2，merge 会把它填进去，
+    // 于是 loaded.settingsRev 恒 >= 2，迁移永远不触发（踩着这个坑了）。
+    if (!(Number(saved.settingsRev) >= 2)) {
+      const cur = Array.isArray(loaded.loadout) ? loaded.loadout.join(',') : '';
+      if (cur === 'ar,havoc' || !cur) loaded.loadout = ['ar', 'smg'];
+      loaded.settingsRev = 2;
     }
     return loaded;
   } catch {

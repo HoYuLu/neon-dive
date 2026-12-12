@@ -154,7 +154,78 @@ export class AudioEngine {
 
   /** 暂停时挂起整个音频上下文（0 CPU、0 声音） */
   suspend() {
+    this.setSpinup(0);
     try { this.ctx && this.ctx.state === 'running' && this.ctx.suspend(); } catch (e) { /* noop */ }
+  }
+
+  /** 哈沃克蓄力预热能量涡轮音（优先使用 Apex 实录 spinup_havoc.ogg，缺失时回退合成器） */
+  setSpinup(frac) {
+    const f = Math.max(0, Math.min(1, Number(frac) || 0));
+    const stopAll = () => {
+      if (this._spinSrc) {
+        try { this._spinSrc.stop(); this._spinSrc.disconnect(); } catch (e) { /* noop */ }
+        this._spinSrc = null;
+      }
+      if (this._spinOsc) {
+        try { this._spinOsc.stop(); this._spinOsc.disconnect(); } catch (e) { /* noop */ }
+        this._spinOsc = null;
+      }
+      if (this._spinBp) {
+        try { this._spinBp.disconnect(); } catch (e) { /* noop */ }
+        this._spinBp = null;
+      }
+      if (this._spinGain) {
+        try { this._spinGain.disconnect(); } catch (e) { /* noop */ }
+        this._spinGain = null;
+      }
+    };
+    if (f <= 0.01 || f >= 0.995 || !this.ready || !this.enabled || !this.ctx || this.ctx.state !== 'running') {
+      stopAll();
+      return;
+    }
+    const t = this.ctx.currentTime;
+    const buf = this.samples.get('spinup_havoc');
+    if (buf) {
+      if (this._spinOsc) stopAll();
+      if (!this._spinSrc) {
+        const src = this.ctx.createBufferSource();
+        src.buffer = buf;
+        const gain = this.ctx.createGain();
+        gain.gain.setValueAtTime(0.85, t);
+        src.connect(gain).connect(this.dry);
+        const offset = Math.min(buf.duration * 0.88, f * buf.duration);
+        src.onended = () => {
+          if (this._spinSrc === src) {
+            this._spinSrc = null;
+            try { gain.disconnect(); } catch (e) { /* noop */ }
+            if (this._spinGain === gain) this._spinGain = null;
+          }
+        };
+        src.start(t, offset);
+        this._spinSrc = src;
+        this._spinGain = gain;
+      }
+      return;
+    }
+    if (!this._spinOsc) {
+      const osc = this.ctx.createOscillator();
+      const gain = this.ctx.createGain();
+      osc.type = 'sawtooth';
+      osc.frequency.setValueAtTime(160, t);
+      gain.gain.setValueAtTime(0.001, t);
+      const bp = this.ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.setValueAtTime(700, t);
+      bp.Q.value = 3.2;
+      osc.connect(bp).connect(gain).connect(this.dry);
+      osc.start(t);
+      this._spinOsc = osc;
+      this._spinBp = bp;
+      this._spinGain = gain;
+    }
+    this._spinOsc.frequency.setTargetAtTime(160 + f * 620, t, 0.025);
+    this._spinBp?.frequency.setTargetAtTime(650 + f * 1700, t, 0.025);
+    this._spinGain.gain.setTargetAtTime(0.04 + f * 0.11, t, 0.02);
   }
 
   resume() {
@@ -218,10 +289,15 @@ export class AudioEngine {
       shot_smg: './assets/sfx/apex/shot_smg.ogg',
       shot_shotgun: './assets/sfx/apex/shot_shotgun.ogg',
       shot_sniper: './assets/sfx/apex/shot_sniper.ogg',
+      shot_prowler: './assets/sfx/apex/shot_prowler.ogg',
+      shot_havoc: './assets/sfx/apex/shot_havoc.ogg',
+      spinup_havoc: './assets/sfx/apex/spinup_havoc.ogg',
       reload_ar: './assets/sfx/apex/reload_ar.ogg',
       reload_smg: './assets/sfx/apex/reload_smg.ogg',
       reload_shotgun: './assets/sfx/apex/reload_shotgun.ogg',
       reload_sniper: './assets/sfx/apex/reload_sniper.ogg',
+      reload_prowler: './assets/sfx/apex/reload_prowler.ogg',
+      reload_havoc: './assets/sfx/apex/reload_havoc.ogg',
       melee_attack: './assets/sfx/apex/melee_attack.ogg',
       melee_bat: './assets/sfx/melee_bat.ogg',
     };
@@ -255,7 +331,8 @@ export class AudioEngine {
         return true;
       }
     }
-    const buf = this.samples.get('reload_' + weaponId);
+    const fallbackId = weaponId === 'prowler' ? 'smg' : (weaponId === 'havoc' ? 'ar' : weaponId);
+    const buf = this.samples.get('reload_' + weaponId) || this.samples.get('reload_' + fallbackId);
     if (!buf) return false;
     const s = this.ctx.createBufferSource();
     s.buffer = buf;
@@ -998,6 +1075,135 @@ export class AudioEngine {
     o.connect(this._shaper(2)).connect(g).connect(this.dry);
     o.start(t);
     o.stop(t + 0.28);
+  }
+
+  // ---- 探路者钩锁 5 段机械音效链 ----
+
+  /** 1) 发射：气动发射「噗嗤」+ 金属弹簧弹出 + 放线高频嗖声 */
+  playGrappleFire() {
+    if (!this.ready || !this.enabled || !this.ctx) return;
+    const t = this.ctx.currentTime;
+    // 气动脉冲噪声
+    const n = this._noiseSrc();
+    const bp = this.ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.setValueAtTime(2400, t);
+    bp.frequency.exponentialRampToValueAtTime(950, t + 0.14);
+    bp.Q.value = 1.6;
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(0.28, t);
+    g.gain.exponentialRampToValueAtTime(0.001, t + 0.16);
+    n.connect(bp).connect(g).connect(this.dry);
+    n.start(t);
+    n.stop(t + 0.18);
+    // 金属弹射瞬态
+    const o = this.ctx.createOscillator();
+    o.type = 'triangle';
+    o.frequency.setValueAtTime(720, t);
+    o.frequency.exponentialRampToValueAtTime(1950, t + 0.045);
+    o.frequency.exponentialRampToValueAtTime(340, t + 0.14);
+    const go = this.ctx.createGain();
+    go.gain.setValueAtTime(0.22, t);
+    go.gain.exponentialRampToValueAtTime(0.001, t + 0.15);
+    o.connect(go).connect(this.dry);
+    o.start(t);
+    o.stop(t + 0.16);
+  }
+
+  /** 2) 命中咬合：探路者标志性清脆金属「咔嚓 CLANK」（撑杆跳听声起跳基准） */
+  playGrappleLatch(isEnemy = false) {
+    if (!this.ready || !this.enabled || !this.ctx) return;
+    const t = this.ctx.currentTime;
+    // 双谐波金属咬合清脆响
+    const freqs = isEnemy ? [1420, 2380] : [1880, 3160];
+    freqs.forEach((f, idx) => {
+      const o = this.ctx.createOscillator();
+      o.type = idx === 0 ? 'square' : 'triangle';
+      o.frequency.setValueAtTime(f, t);
+      o.frequency.exponentialRampToValueAtTime(f * 0.72, t + 0.09);
+      const hp = this.ctx.createBiquadFilter();
+      hp.type = 'bandpass';
+      hp.frequency.value = f;
+      hp.Q.value = 3.2;
+      const g = this.ctx.createGain();
+      g.gain.setValueAtTime(idx === 0 ? 0.24 : 0.18, t);
+      g.gain.exponentialRampToValueAtTime(0.001, t + 0.11);
+      o.connect(hp).connect(g).connect(this.dry);
+      o.start(t);
+      o.stop(t + 0.12);
+    });
+    // 实体撞击低频顿挫
+    const thud = this.ctx.createOscillator();
+    thud.type = 'sine';
+    thud.frequency.setValueAtTime(210, t);
+    thud.frequency.exponentialRampToValueAtTime(68, t + 0.085);
+    const gt = this.ctx.createGain();
+    gt.gain.setValueAtTime(0.32, t);
+    gt.gain.exponentialRampToValueAtTime(0.001, t + 0.095);
+    thud.connect(gt).connect(this.dry);
+    thud.start(t);
+    thud.stop(t + 0.1);
+  }
+
+  /** 3) 持续绞盘收绳嗡鸣：随牵引速度实时升调与增强 */
+  updateGrappleWinch(active, speed = 0) {
+    if (!this.ready || !this.ctx) return;
+    const t = this.ctx.currentTime;
+    if (!this._winch) {
+      const osc = this.ctx.createOscillator();
+      osc.type = 'sawtooth';
+      osc.frequency.value = 180;
+      const bp = this.ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.value = 680;
+      bp.Q.value = 2.4;
+      const g = this.ctx.createGain();
+      g.gain.value = 0.0001;
+      osc.connect(bp).connect(g).connect(this.dry);
+      osc.start(t);
+      this._winch = { osc, bp, g };
+    }
+    const w = this._winch;
+    if (!active || !this.enabled) {
+      w.g.gain.setTargetAtTime(0.0001, t, 0.04);
+      return;
+    }
+    const k = Math.max(0, Math.min(1, speed / 26));
+    w.osc.frequency.setTargetAtTime(165 + k * 240, t, 0.05);
+    w.bp.frequency.setTargetAtTime(620 + k * 1500, t, 0.05);
+    w.g.gain.setTargetAtTime(0.045 + k * 0.075, t, 0.04);
+  }
+
+  /** 4) 脱钩 / 弹射：钢索崩脱与快速回收音 */
+  playGrappleDetach(boosted = false) {
+    if (!this.ready || !this.enabled || !this.ctx) return;
+    const t = this.ctx.currentTime;
+    const o = this.ctx.createOscillator();
+    o.type = 'triangle';
+    o.frequency.setValueAtTime(boosted ? 1650 : 1100, t);
+    o.frequency.exponentialRampToValueAtTime(320, t + 0.13);
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(boosted ? 0.18 : 0.12, t);
+    g.gain.exponentialRampToValueAtTime(0.001, t + 0.14);
+    o.connect(g).connect(this.dry);
+    o.start(t);
+    o.stop(t + 0.15);
+  }
+
+  /** 5) 落空收回：轻脆短促空回音 */
+  playGrappleMiss() {
+    if (!this.ready || !this.enabled || !this.ctx) return;
+    const t = this.ctx.currentTime;
+    const o = this.ctx.createOscillator();
+    o.type = 'sine';
+    o.frequency.setValueAtTime(520, t);
+    o.frequency.exponentialRampToValueAtTime(240, t + 0.11);
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(0.11, t);
+    g.gain.exponentialRampToValueAtTime(0.001, t + 0.12);
+    o.connect(g).connect(this.dry);
+    o.start(t);
+    o.stop(t + 0.13);
   }
 
   _startAmbient() {

@@ -22,7 +22,7 @@ import {
 
 const ROOT = resolve(fileURLToPath(new URL('.', import.meta.url)));
 // 构建指纹：改代码就改这里，线上 /version 能直接看出是不是最新包
-const BUILD = '2026-11-29T17:05+08 tick30';
+const BUILD = '2026-12-12T11:10+08 fix-projectile-iterator-v80';
 const argvPort = (() => {
   const i = process.argv.indexOf('--port');
   if (i >= 0 && process.argv[i + 1]) return Number(process.argv[i + 1]);
@@ -31,6 +31,8 @@ const argvPort = (() => {
 const PORT = Number(process.env.PORT || argvPort || 5180);
 const HOST = process.env.HOST || '0.0.0.0';
 const SPAWN_COUNT = 40;
+/** 单进程最多容纳的房间数（每个房间独立跑一张地图） */
+const MAX_ROOMS = 24;
 
 const MIME = {
   '.html': 'text/html; charset=utf-8',
@@ -86,7 +88,29 @@ const server = http.createServer((req, res) => {
 
   if (urlPath === '/health') {
     res.writeHead(200, { 'content-type': 'application/json; charset=utf-8' });
-    res.end(JSON.stringify({ ok: true, players: players.size, uptime: Math.round(process.uptime()) }));
+    res.end(JSON.stringify({
+      ok: true,
+      players: players.size,
+      rooms: rooms.size,
+      uptime: Math.round(process.uptime()),
+    }));
+    return;
+  }
+
+  // 房间列表：进联机界面时拉一次，之后轮询。
+  // 走 HTTP 而不是 WebSocket，是因为「还没进入任何房间」的时候
+  // 不该先占一个 WS 连接，也不该为看一眼列表就走握手。
+  if (urlPath === '/rooms') {
+    res.writeHead(200, {
+      'content-type': 'application/json; charset=utf-8',
+      'cache-control': 'no-store',
+    });
+    res.end(JSON.stringify({
+      rooms: [...rooms.values()].map(roomView).sort((a, b) => b.players - a.players),
+      maps: MAP_LABEL,
+      maxPlayers: MAX_PLAYERS,
+      maxRooms: MAX_ROOMS,
+    }));
     return;
   }
 
@@ -98,7 +122,9 @@ const server = http.createServer((req, res) => {
       features: [
         'server-ballistics', 'kill-feedback', 'shield-break', 'fast-reload-ring',
         'damage-numbers', 'kill-skulls', 'positional-audio', 'hpbar-on-hit',
-        'loadout-lock', 'no-ballistics-option', 'arena-map', 'regen', 'respawn-50m', 'weapon-icons',
+        'loadout-lock', 'no-ballistics-option', 'arena-map', 'harbor-map', 'city-v2',
+        'pathfinder-grapple', 'stair-smooth', 'gamepad-v2', 'lossless-perf',
+        'regen', 'respawn-50m', 'weapon-icons',
       ],
       node: process.version,
       uptime: Math.round(process.uptime()),
@@ -123,7 +149,7 @@ const server = http.createServer((req, res) => {
       res.writeHead(403, { 'content-type': 'text/html; charset=utf-8' });
       res.end('<meta charset="utf-8"><body style="background:#070c14;color:#cfe8f6;font:14px/1.7 system-ui;padding:60px 40px">'
         + '<h2 style="color:#ff5a72">需要访问口令</h2>'
-        + '<p>请在地址后面加上 <code style="color:#21e6ff">?mp&amp;k=口令</code> 再打开。</p></body>');
+        + '<p>请在地址后面加上 <code style="color:#21e6ff">?mp=1&amp;k=口令</code> 再打开。</p></body>');
       return;
     }
     if (hasKey) {
@@ -146,13 +172,79 @@ const server = http.createServer((req, res) => {
   }
 
   const type = MIME[extname(filePath).toLowerCase()] || 'application/octet-stream';
-  // 素材和依赖包内容固定 → 长缓存；HTML 与入口脚本不缓存，保证改动能立刻生效
-  const immutable = /^\/(assets|vendor)\//.test(urlPath);
+
+  // ---------------------------------------------------------------- 缓存策略
+  // 背景：以前 /assets 一律 immutable，而 JS/HTML 是 no-store。
+  // 服务器换掉 GLB 之后，玩家拿到的是「新 JS + 本地旧 GLB」，新加的节点（R-99 鳃片、
+  // 哈沃克枪管、和平神话部件）就整体丢失或错位，只能手动强刷。
+  //
+  // 现在分三档：
+  //   1) /vendor/*                     → immutable（第三方库，版本内永不变化）
+  //   2) /assets/*?v=xxx               → immutable（带构建号，URL 变了就是新资源）
+  //   3) /assets/* 无 ?v=              → no-cache + ETag（manifest、OGG 等原生 fetch）
+  //   4) HTML / JS / CSS               → no-store（改完立即生效）
+  //
+  // 前端 `main.js` 会给所有 GLTF/Texture 的 assets URL 自动追加 ?v=<BUILD>，
+  // 所以模型贴图走第 2 档；只有代码里硬编码 fetch 的资源才落到第 3 档。
+  const hasAssetVer = query.has('v');
+  const isVendor = urlPath.startsWith('/vendor/');
+  const isAsset = urlPath.startsWith('/assets/');
+
+  let cacheControl;
+  if (isVendor) cacheControl = 'public, max-age=31536000, immutable';
+  else if (isAsset && hasAssetVer) cacheControl = 'public, max-age=31536000, immutable';
+  else if (isAsset) cacheControl = 'no-cache';
+  else cacheControl = 'no-store, must-revalidate';
+
+  // ETag 用 size + mtimeMs：文件一改就变，不需要读内容算哈希。
+  // 只给 no-cache 的第 3 档用，其余两档要么 immutable 要么 no-store，用不上。
+  const etag = `W/"${st.size.toString(36)}-${Math.floor(st.mtimeMs).toString(36)}"`;
+
   const headers = {
     'content-type': type,
-    'cache-control': immutable ? 'public, max-age=31536000, immutable' : 'no-store, must-revalidate',
+    'cache-control': cacheControl,
     'x-content-type-options': 'nosniff',
   };
+
+  // 304 快速返回：命中条件请求时连文件都不用读。
+  if (isAsset && !hasAssetVer) {
+    headers.etag = etag;
+    const inm = String(req.headers['if-none-match'] || '');
+    if (inm && inm.split(',').some((t) => t.trim() === etag)) {
+      res.writeHead(304, headers);
+      res.end();
+      return;
+    }
+  }
+
+  // ---------------------------------------------------------------- 入口页注入
+  // 把当前构建号写进 HTML，前端拿它给所有 assets URL 加 ?v=，实现「换版本即换 URL」。
+  // 直接读文件替换而不是流式转发，因为要改内容；HTML 本身只有几十 KB。
+  if (urlPath === '/index.html') {
+    let html;
+    try {
+      html = readFileSync(filePath, 'utf8');
+    } catch {
+      res.writeHead(500, { 'content-type': 'text/plain; charset=utf-8' }).end('read error');
+      return;
+    }
+    const inject = `<script>window.__ASSET_VER=${JSON.stringify(BUILD)};</script>\n`;
+    html = /<\/head>/i.test(html) ? html.replace(/<\/head>/i, inject + '</head>') : inject + html;
+    let buf = Buffer.from(html, 'utf8');
+    // 入口页 ~58KB 明文，每次都要取（no-store），压一下能省 80%。
+    if (/\bgzip\b/.test(String(req.headers['accept-encoding'] || ''))) {
+      try {
+        const gz = gzipSync(buf, { level: 6 });
+        headers['content-encoding'] = 'gzip';
+        headers['vary'] = 'accept-encoding';
+        buf = gz;
+      } catch { /* 压不动就发明文 */ }
+    }
+    headers['content-length'] = buf.length;
+    res.writeHead(200, headers);
+    res.end(buf);
+    return;
+  }
 
   const acceptGz = /\bgzip\b/.test(String(req.headers['accept-encoding'] || ''));
   const gz = acceptGz ? gzFor(filePath, st, type) : null;
@@ -172,16 +264,71 @@ const server = http.createServer((req, res) => {
 
 // ---------------------------------------------------------------- 房间状态
 let nextId = 1;
+/** 全局玩家索引（id → player）。每个 player 上带 room 引用，跨房间的查找必须校验 room。 */
 /** @type {Map<number, any>} */
 const players = new Map();
 
+// ---------------------------------------------------------------- 房间
+// 一个房间 = 一张地图 + 一批玩家 + 一份碰撞数据。
+// 进程内多个房间共存，互相看不到对方的玩家；快照和广播都按房间过滤。
+let nextRoomId = 1;
+/** @type {Map<string, any>} */
+const rooms = new Map();
+
+const MAP_LABEL = { city: '无限城', arena: '竞技场', harbor: '黄昏港湾' };
+
+function sanitizeRoomName(n) {
+  const s = String(n ?? '').replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, 24);
+  return s || '未命名房间';
+}
+
+function makeRoom(name, mapId, password = '') {
+  const id = 'r' + (nextRoomId++);
+  const room = {
+    id,
+    name: sanitizeRoomName(name),
+    mapId: MAP_LABEL[mapId] ? mapId : 'city',
+    password: String(password || '').slice(0, 32),
+    /** @type {Map<number, any>} */
+    players: new Map(),
+    activeWorld: null,
+    createdAt: now(),
+    lastActive: now(),
+  };
+  rooms.set(id, room);
+  return room;
+}
+
+function dropRoom(room) {
+  if (!room) return;
+  rooms.delete(room.id);
+  log(`  room ${room.id}「${room.name}」关闭`);
+}
+
+/** 房间对外视图：加入房间界面要看到房名、地图、人数、是否设了口令 */
+function roomView(r) {
+  const alive = [...r.players.values()].filter((p) => p.alive).length;
+  return {
+    id: r.id,
+    name: r.name,
+    mapId: r.mapId,
+    mapLabel: MAP_LABEL[r.mapId] || r.mapId,
+    players: r.players.size,
+    max: MAX_PLAYERS,
+    alive,
+    locked: !!r.password,
+    ageMs: now() - r.createdAt,
+  };
+}
+
 const now = () => Date.now();
 
-function makePlayer(conn, name) {
+function makePlayer(conn, name, room) {
   const id = nextId++;
   const p = {
     id,
     name: sanitizeName(name),
+    room,                        // 所属房间（广播/射线/击杀都要靠它隔离）
     conn,
     p: [0, 3, 0],
     prevP: [0, 3, 0],
@@ -201,11 +348,18 @@ function makePlayer(conn, name) {
     respawnAt: 0,
     hitBudget: MAX_HITS_PER_SEC,
     hitBudgetAt: now(),
+    // 枪械的两条预算（C2S.FIRE 用）：不初始化的话第一次 `t - undefined` 是 NaN，
+    // 预算永远不重置，靠 `undefined <= 0` / `NaN <= 0` 恰好为 false 才没拦住，
+    // 属于「碰巧能跑」。显式给初值，让上限真正生效。
+    fireBudget: MAX_SHOTS_PER_SEC,
+    fireBudgetAt: now(),
+    dmgBudget: MAX_DMG_PER_SEC,
     dmgLog: [],                  // 交战记录：进出伤害都记，用于死亡回顾面板
     lastStateAt: now(),          // 必须初始化：否则 t - 0 立刻超过阈值，刚连上就被踢
     joinedAt: now(),
   };
   players.set(id, p);
+  if (room) room.players.set(id, p);
   return p;
 }
 
@@ -218,18 +372,20 @@ function publicView(p) {
   };
 }
 
-function broadcast(obj, exceptId = 0) {
-  // 序列化和组帧各做一次，所有连接写同一个 Buffer
+function broadcast(room, obj, exceptId = 0) {
+  if (!room) return;
+  // 序列化和组帧各做一次，同房间的连接写同一个 Buffer
   const frame = encodeText(JSON.stringify(obj));
-  for (const p of players.values()) {
+  for (const p of room.players.values()) {
     if (p.id === exceptId) continue;
     if (p.conn.closed) continue;
     try { p.conn.socket.write(frame); } catch { p.conn.close(); }
   }
+  room.lastActive = now();
 }
 
 /** 选一个离所有人最远的出生点 */
-function pickSpawn() {
+function pickSpawn(room) {
   const pts = [];
   for (let i = 0; i < SPAWN_COUNT; i++) pts.push(i);
   let best = 0;
@@ -237,7 +393,7 @@ function pickSpawn() {
   for (let i = 0; i < SPAWN_COUNT; i++) {
     // 用一个虚拟坐标估算：索引映射到圆周，粗略分散即可（真正的坐标在客户端）
     let score = Infinity;
-    for (const p of players.values()) {
+    for (const p of (room ? room.players.values() : [])) {
       if (!p.alive) continue;
       const d = Math.abs(p.spawnIdx - i);
       if (d < score) score = d;
@@ -256,7 +412,7 @@ function respawnPlayer(p, announce = true) {
   p.awaitingRespawn = false;
   p.deadSince = 0;
   p.dmgLog.length = 0;          // 交火记录按每条命清空
-  p.spawnIdx = pickSpawn();
+  p.spawnIdx = pickSpawn(p.room);
   // 出生位置由客户端按索引决定；服务端先给个占位，客户端会立刻上报真实位置
   p.p = [0, 3, 0];
   p.prevP = [0, 3, 0];
@@ -313,10 +469,12 @@ function killPlayer(victim, killerId, weapon) {
   victim.respawnAt = 0;
   victim.awaitingRespawn = true;
   victim.deadSince = now();
-  const killer = killerId ? players.get(killerId) : null;
+  // 只在同一房间内认定击杀者：跨房间 id 不能串味
+  const cand = killerId ? players.get(killerId) : null;
+  const killer = cand && cand.room === victim.room ? cand : null;
   if (killer && killer.id !== victim.id) killer.kills++;
 
-  broadcast({
+  broadcast(victim.room, {
     t: S2C.KILL,
     killer: killer ? killer.id : 0,
     killerName: killer ? killer.name : '环境',
@@ -333,9 +491,10 @@ function killPlayer(victim, killerId, weapon) {
 // 客户端只上报「从哪、朝哪开了一发」，这里用与客户端一致的弹速/重力积分出落点，
 // 再判定命中谁、打中哪个部位。客户端本地的命中表现只用于即时反馈。
 const worlds = new Map();      // mapId -> Float32Array 盒表
-let activeWorld = null;        // 房间当前使用的地图碰撞（首个上传者定义）
+// 每个房间自己记 activeWorld：不同房间可以各自跑不同地图，
+// 也可以同图不同实例，互不干扰。
 
-function ingestWorld(mapId, list) {
+function ingestWorld(room, mapId, list) {
   if (!Array.isArray(list) || !list.length) return false;
   const arr = new Float32Array(list.length * 6);
   let n = 0;
@@ -347,7 +506,7 @@ function ingestWorld(mapId, list) {
   if (!n) return false;
   const boxes = arr.subarray(0, n * 6);
   worlds.set(String(mapId || 'default'), boxes);
-  if (!activeWorld) activeWorld = boxes;
+  if (room && !room.activeWorld) room.activeWorld = boxes;
   return true;
 }
 
@@ -439,6 +598,14 @@ function simulateProjectile(shooter, ox, oy, oz, dx, dy, dz, def) {
   const speed = def.speed || 400;
   const grav = def.gravity || 0;
   const maxT = def.range || 220;
+  // 房间隔离：碰撞盒和可命中玩家都只取开火者所在的那一间
+  const room = shooter.room;
+  const activeWorld = room ? room.activeWorld : null;
+  // ⚠ 必须转成数组：Map.values() 返回的是一次性迭代器，
+  // 下面的 while 循环每一段（1.67m）都要遍历一遍玩家列表，
+  // 用迭代器的话第一段就耗尽了，之后所有段都检测不到任何人
+  // ——表现就是「伤害数字在跳，对方不掉血」，因为弹丸飞出 1.67m 后就瞎了。
+  const others = room ? [...room.players.values()] : [];
   // 时间上限：按直线距离估，再留 1.6 倍余量
   const maxTime = (maxT / speed) * 1.6;
 
@@ -464,7 +631,7 @@ function simulateProjectile(shooter, ox, oy, oz, dx, dy, dz, def) {
     // 玩家（排除自己）
     let hitPlayer = null;
     let hitPart = null;
-    for (const p of players.values()) {
+    for (const p of others) {
       if (p.id === shooter.id || !p.alive) continue;
       const hp = rayPlayer(p, px, py, pz, ux, uy, uz, Math.min(bestT, seg));
       if (hp && hp.t < bestT) { bestT = hp.t; hitPlayer = p; hitPart = hp.part; }
@@ -545,32 +712,89 @@ server.on('upgrade', (req, socket) => {
   conn.on('message', (m) => {
     if (!m || typeof m.t !== 'string') return;
 
+    /** 把一个连接放进房间：JOIN / CREATE_ROOM / JOIN_ROOM 三个入口共用 */
+    function enterRoom(room) {
+      me = makePlayer(conn, m.name, room);
+      me.ver = Number(m.ver) || 0;
+      respawnPlayer(me, false);
+      conn.send({
+        t: S2C.WELCOME,
+        ver: PROTOCOL_VERSION,
+        id: me.id,
+        spawnIdx: me.spawnIdx,
+        hp: me.hp,
+        shield: me.shield,
+        tickMs: TICK_MS,
+        spawnCount: SPAWN_COUNT,
+        room: roomView(room),
+        players: [...room.players.values()].map(publicView),
+      });
+      broadcast(room, { t: S2C.PEER_JOIN, player: publicView(me) }, me.id);
+      log(`+ ${me.name} (#${me.id}) → ${room.id}「${room.name}」 ${room.players.size}/${MAX_PLAYERS}`);
+    }
+
+    /** 口令校验：服务端口令（MP_PASSWORD）+ 房间口令 */
+    function checkKey(extra) {
+      if (PASS && String(m.key || '') !== PASS) {
+        conn.send({ t: S2C.ERROR, msg: '口令错误' });
+        conn.close(1008, 'bad key');
+        return false;
+      }
+      if (extra && String(m.roomKey || '') !== extra) {
+        conn.send({ t: S2C.ERROR, msg: '房间口令错误', code: 'room-key' });
+        return false;
+      }
+      return true;
+    }
+
     switch (m.t) {
-      case C2S.JOIN: {
+      // ---- 房间列表（进入联机界面时轮询） ----
+      case C2S.LIST_ROOMS: {
+        conn.send({
+          t: S2C.ROOM_LIST,
+          rooms: [...rooms.values()].map(roomView).sort((a, b) => b.players - a.players),
+        });
+        return;
+      }
+
+      // ---- 创建房间 ----
+      case C2S.CREATE_ROOM: {
         if (me) return;
-        if (PASS && String(m.key || '') !== PASS) {
-          conn.send({ t: S2C.ERROR, msg: '口令错误' });
-          conn.close(1008, 'bad key');
+        if (!checkKey()) return;
+        if (rooms.size >= MAX_ROOMS) {
+          conn.send({ t: S2C.ERROR, msg: '房间数已达上限', code: 'max-rooms' });
           return;
         }
-        if (players.size >= MAX_PLAYERS) { conn.send({ t: S2C.ERROR, msg: '房间已满' }); conn.close(1013, 'full'); return; }
-        me = makePlayer(conn, m.name);
-        me.ver = Number(m.ver) || 0;
-        respawnPlayer(me, false);
+        const room = makeRoom(m.roomName, m.mapId, m.roomKey);
+        enterRoom(room);
+        return;
+      }
 
-        conn.send({
-          t: S2C.WELCOME,
-          ver: PROTOCOL_VERSION,
-          id: me.id,
-          spawnIdx: me.spawnIdx,
-          hp: me.hp,
-          shield: me.shield,
-          tickMs: TICK_MS,
-          spawnCount: SPAWN_COUNT,
-          players: [...players.values()].map(publicView),
-        });
-        broadcast({ t: S2C.PEER_JOIN, player: publicView(me) }, me.id);
-        log(`+ ${me.name} (#${me.id})  ${players.size} 人在线`);
+      // ---- 加入指定房间 ----
+      case C2S.JOIN_ROOM: {
+        if (me) return;
+        if (!checkKey()) return;
+        const room = rooms.get(String(m.roomId || ''));
+        if (!room) { conn.send({ t: S2C.ERROR, msg: '房间不存在', code: 'no-room' }); return; }
+        if (room.players.size >= MAX_PLAYERS) { conn.send({ t: S2C.ERROR, msg: '房间已满', code: 'full' }); return; }
+        if (!checkKey(room.password)) return;
+        enterRoom(room);
+        return;
+      }
+
+      case C2S.JOIN: {
+        if (me) return;
+        // 兼容旧客户端：不带房间信息就直接进一个未满的房间，没有就新建
+        if (!checkKey()) return;
+        let room = [...rooms.values()].find((r) => r.players.size < MAX_PLAYERS && !r.password);
+        if (!room) {
+          if (rooms.size >= MAX_ROOMS) {
+            conn.send({ t: S2C.ERROR, msg: '房间数已达上限', code: 'max-rooms' });
+            return;
+          }
+          room = makeRoom(m.roomName || `${sanitizeName(m.name)} 的房间`, m.mapId || 'city');
+        }
+        enterRoom(room);
         return;
       }
 
@@ -592,6 +816,7 @@ server.on('upgrade', (req, socket) => {
         if (!me || !me.alive) return;
         const target = players.get(Number(m.target));
         if (!target || target.id === me.id || !target.alive) return;
+        if (target.room !== me.room) return;      // 房间隔离：打不到别的房间的人
 
         // 频率预算：每秒最多 MAX_HITS_PER_SEC 次结算
         const t = now();
@@ -625,9 +850,10 @@ server.on('upgrade', (req, socket) => {
 
       case C2S.WORLD: {
         if (!me) return;
-        const ok = ingestWorld(m.map || 'default', m.boxes);
+        const ok = ingestWorld(me.room, m.map || 'default', m.boxes);
         me.worldSent = ok;
-        log(`  world ${ok ? 'ok' : 'skip'} map=${m.map || '?'} boxes=${(m.boxes || []).length} active=${activeWorld ? activeWorld.length / 6 : 0}`);
+        const aw = me.room && me.room.activeWorld;
+        log(`  world ${ok ? 'ok' : 'skip'} room=${me.room ? me.room.id : '?'} map=${m.map || '?'} boxes=${(m.boxes || []).length} active=${aw ? aw.length / 6 : 0}`);
         return;
       }
 
@@ -669,7 +895,7 @@ server.on('upgrade', (req, socket) => {
 
         // 给其他人广播曳光（只发端点，不泄露命中者）
         const endT = shot.t;
-        broadcast({
+        broadcast(me.room, {
           t: S2C.SHOT,
           from: me.id,
           o: [Math.round(o[0] * 100) / 100, Math.round(o[1] * 100) / 100, Math.round(o[2] * 100) / 100],
@@ -683,8 +909,10 @@ server.on('upgrade', (req, socket) => {
 
         if (shot.kind !== 'player' || !shot.target) return;
 
+        const curse = String(m.curse || 'none').slice(0, 12);
+        const headBonus = (curse === 'barrel' && (wpn === 'smg' || wpn === 'havoc')) ? 2 : 0;
         let dmg = def.body;
-        if (shot.part === 'head') dmg = def.head;
+        if (shot.part === 'head') dmg = def.head + headBonus;
         else if (shot.part === 'legs') dmg = def.leg;
         if (me.dmgBudget <= 0) return;
         me.dmgBudget -= dmg;
@@ -715,7 +943,7 @@ server.on('upgrade', (req, socket) => {
         if (!me) return;
         const text = String(m.text ?? '').slice(0, 120).replace(/[\u0000-\u001f]/g, '');
         if (!text) return;
-        broadcast({ t: S2C.CHAT, from: me.id, name: me.name, text });
+        broadcast(me.room, { t: S2C.CHAT, from: me.id, name: me.name, text });
         return;
       }
 
@@ -726,6 +954,7 @@ server.on('upgrade', (req, socket) => {
         if (!me) return;
         const target = players.get(Number(m.target) || 0);
         if (!target || target.id === me.id) return;
+        if (target.room !== me.room) return;      // 房间隔离
         const phase = m.phase === 'end' ? 'end' : 'start';
         // 简单防抢：同一时刻只允许一个人抓同一个目标
         if (phase === 'start') {
@@ -734,7 +963,7 @@ server.on('upgrade', (req, socket) => {
         } else if (target.grabbedBy === me.id) {
           target.grabbedBy = 0;
         }
-        broadcast({
+        broadcast(me.room, {
           t: S2C.GRABBED,
           by: me.id,
           byName: me.name,
@@ -751,13 +980,23 @@ server.on('upgrade', (req, socket) => {
 
   conn.on('close', () => {
     if (!me) return;
+    const room = me.room;
     // 抓着我的人离场 → 解绑，否则这个目标会被永久判定为「已被抓」
-    for (const p of players.values()) {
+    const pool = room ? room.players.values() : players.values();
+    for (const p of pool) {
       if (p.grabbedBy === me.id) p.grabbedBy = 0;
     }
     players.delete(me.id);
-    broadcast({ t: S2C.PEER_LEAVE, id: me.id, name: me.name });
-    log(`- ${me.name} (#${me.id})  剩余 ${players.size} 人  [close ${conn.closeCode || '?'} ${conn.closeReason || ''}]`);
+    if (room) {
+      room.players.delete(me.id);
+      broadcast(room, { t: S2C.PEER_LEAVE, id: me.id, name: me.name });
+      log(`- ${me.name} (#${me.id})  ${room.id} 剩余 ${room.players.size} 人  [close ${conn.closeCode || '?'} ${conn.closeReason || ''}]`);
+      // 房间空了就回收，否则地图碰撞和房间名会一直挂着
+      if (room.players.size === 0) {
+        room.activeWorld = null;
+        dropRoom(room);
+      }
+    }
     me = null;
   });
 });
@@ -765,70 +1004,71 @@ server.on('upgrade', (req, socket) => {
 // ---------------------------------------------------------------- 主循环
 setInterval(() => {
   const t = now();
+  const dtSec = TICK_MS / 1000;
 
-  // 处理复活
-  for (const p of players.values()) {
-  // 复活由玩家决定（C2S.RESPAWN_REQ）；这里只做 120s 挂机兜底，防止永久躺尸
-  for (const p of players.values()) {
-    if (!p.alive && p.awaitingRespawn && p.deadSince && t - p.deadSince > 120000) respawnPlayer(p, true);
-  }
-  }
+  // 每个房间独立跑：复活兜底、脱战回血、快照都只影响本房间
+  for (const room of rooms.values()) {
+    const ps = room.players;
+    if (!ps.size) continue;
 
-  // 脱战回血：停火 REGEN_DELAY_MS 之后持续回复，先护甲后生命
-  for (const p of players.values()) {
-    if (!p.alive) continue;
-    if (t - (p.lastHitAt || 0) < REGEN_DELAY_MS) continue;
-    const dtSec = TICK_MS / 1000;
-    let changed = false;
-    if (p.shield < MAX_SHIELD) {
-      p.shield = Math.min(MAX_SHIELD, p.shield + REGEN_SHIELD_PER_SEC * dtSec);
-      changed = true;
-    } else if (p.hp < MAX_HP) {
-      p.hp = Math.min(MAX_HP, p.hp + REGEN_HP_PER_SEC * dtSec);
-      changed = true;
+    for (const p of ps.values()) {
+      // 复活由玩家决定（C2S.RESPAWN_REQ）；这里只做 120s 挂机兜底，防止永久躺尸
+      if (!p.alive && p.awaitingRespawn && p.deadSince && t - p.deadSince > 120000) {
+        respawnPlayer(p, true);
+      }
+      // 脱战回血：停火 REGEN_DELAY_MS 之后持续回复，先护甲后生命
+      if (!p.alive) continue;
+      if (t - (p.lastHitAt || 0) < REGEN_DELAY_MS) continue;
+      let changed = false;
+      if (p.shield < MAX_SHIELD) {
+        p.shield = Math.min(MAX_SHIELD, p.shield + REGEN_SHIELD_PER_SEC * dtSec);
+        changed = true;
+      } else if (p.hp < MAX_HP) {
+        p.hp = Math.min(MAX_HP, p.hp + REGEN_HP_PER_SEC * dtSec);
+        changed = true;
+      }
+      if (changed) {
+        p.conn.send({
+          t: S2C.HEAL,
+          hp: Math.round(p.hp * 10) / 10,
+          shield: Math.round(p.shield * 10) / 10,
+        });
+      }
     }
-    if (changed) {
-      p.conn.send({
-        t: S2C.HEAL,
-        hp: Math.round(p.hp * 10) / 10,
-        shield: Math.round(p.shield * 10) / 10,
+
+    const list = [];
+    for (const p of ps.values()) {
+      list.push({
+        id: p.id, p: p.p, yaw: p.yaw, pitch: p.pitch, st: p.st, wpn: p.wpn,
+        hp: p.hp, shield: p.shield, alive: p.alive,
+        kills: p.kills, deaths: p.deaths, ping: p.ping,
       });
     }
+    broadcast(room, { t: S2C.SNAPSHOT, ts: t, players: list });
   }
-
-  // 房间空了就把地图锁释放：下一批进来的人重新决定用哪张图。
-  // 否则第一个用城市连过之后，后续选竞技场也没用（activeWorld 永不被替换）。
-  if (players.size === 0) {
-    if (activeWorld) {
-      activeWorld = null;
-      worlds.clear();
-      log('  room empty → world reset');
-    }
-    return;
-  }
-
-  const list = [];
-  for (const p of players.values()) {
-    list.push({
-      id: p.id, p: p.p, yaw: p.yaw, pitch: p.pitch, st: p.st, wpn: p.wpn,
-      hp: p.hp, shield: p.shield, alive: p.alive,
-      kills: p.kills, deaths: p.deaths, ping: p.ping,
-    });
-  }
-  broadcast({ t: S2C.SNAPSHOT, ts: t, players: list });
 }, TICK_MS);
 
 // 心跳 + 清理超时连接
 setInterval(() => {
   const t = now();
+  /** 从房间和全局索引里摘掉一个人，并把离开事件发给同房间的人 */
+  const evict = (id, p) => {
+    players.delete(id);
+    if (!p.room) return;
+    p.room.players.delete(id);
+    broadcast(p.room, { t: S2C.PEER_LEAVE, id, name: p.name });
+    if (p.room.players.size === 0) {
+      p.room.activeWorld = null;
+      dropRoom(p.room);
+    }
+  };
   for (const [id, p] of players) {
-    if (p.conn.closed) { players.delete(id); broadcast({ t: S2C.PEER_LEAVE, id, name: p.name }); continue; }
+    if (p.conn.closed) { evict(id, p); continue; }
     if (t - p.conn.lastPongAt > 60000) {
       // 只看协议层 pong：浏览器的网络栈即使页面被后台节流也会自动回 pong，
       // 所以这判的是「连接真的死了」，不是「页面暂时不画了」。
       p.conn.close(1001, 'timeout');
-      players.delete(id);
-      broadcast({ t: S2C.PEER_LEAVE, id, name: p.name });
+      evict(id, p);
       log(`! ${p.name} (#${id}) 超时断开`);
       continue;
     }

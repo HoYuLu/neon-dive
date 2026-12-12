@@ -7,7 +7,7 @@ import { MAX_HP, MAX_SHIELD } from '../net/protocol.mjs';
  * （ar.png / smg.png / shotgun.png / sniper.png / laser.png / knife.png / fall.png）
  * 没放的文件自动退回内置 SVG 剪影，不会出现破图。
  */
-const ICON_IDS = ['ar', 'smg', 'shotgun', 'sniper', 'laser', 'knife', 'fall'];
+const ICON_IDS = ['ar', 'smg', 'shotgun', 'sniper', 'laser', 'prowler', 'havoc', 'knife', 'fall'];
 /** 探测 assets/icons/*.png 是否存在；存在的会在死亡回放里替代内置 SVG */
 export function probeWeaponIcons() {
   const ok = {};
@@ -20,7 +20,9 @@ export function probeWeaponIcons() {
 }
 
 const CSS = `
-#mp-wrap { position:fixed; inset:0; pointer-events:none; z-index:60;
+/* z-index 必须高于 index.html 里 .screen 的 60：大厅要盖住启动界面，
+   否则 ?mp 打开时看到的是单人模式的「进入 · 点击开始」。 */
+#mp-wrap { position:fixed; inset:0; pointer-events:none; z-index:120;
   font-family:"Segoe UI",system-ui,"PingFang SC","Microsoft YaHei",sans-serif; }
 #mp-wrap * { box-sizing:border-box; }
 
@@ -45,6 +47,59 @@ const CSS = `
 #mp-go:disabled { filter:grayscale(.7) brightness(.7); cursor:default; }
 #mp-msg { margin-top:12px; min-height:16px; font-size:12px; color:#ff8fa8; letter-spacing:.06em; }
 #mp-addr { margin-top:14px; font-size:11px; color:#42607a; letter-spacing:.04em; word-break:break-all; }
+
+/* ---- 房间大厅 ---- */
+#mp-card { width:min(560px,94vw); }
+#mp-tabs { display:flex; gap:8px; margin:16px 0 12px; }
+#mp-tabs button { flex:1; padding:9px 0; font-size:12px; letter-spacing:.16em; cursor:pointer;
+  color:#6d8fac; background:transparent; border:1px solid #1d3b55; font-weight:600; }
+#mp-tabs button.on { color:#03121a; background:linear-gradient(180deg,#5ef0ff,#21c8e6); border-color:#21c8e6; }
+#mp-pane-join.hidden, #mp-pane-create.hidden { display:none; }
+
+#mp-rooms { max-height:38vh; overflow-y:auto; border:1px solid #16283a; background:#04080f; }
+#mp-rooms::-webkit-scrollbar { width:6px; }
+#mp-rooms::-webkit-scrollbar-thumb { background:#1d3b55; }
+.mp-room { display:grid; grid-template-columns:1fr auto auto; gap:10px; align-items:center;
+  padding:10px 12px; border-bottom:1px solid #0e1c2b; cursor:pointer; transition:background .12s; }
+.mp-room:last-child { border-bottom:0; }
+.mp-room:hover { background:rgba(33,230,255,.07); }
+.mp-room.full { opacity:.45; cursor:not-allowed; }
+.mp-room .rn { font-size:13px; color:#d6eeff; letter-spacing:.04em;
+  white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.mp-room .rn small { display:block; font-size:10px; color:#4e6d87; letter-spacing:.1em; margin-top:2px; }
+.mp-room .rmap { font-size:11px; color:#21e6ff; letter-spacing:.1em; white-space:nowrap; }
+.mp-room .rcnt { font-size:12px; color:#8fb8cf; font-variant-numeric:tabular-nums; white-space:nowrap; }
+.mp-room .rcnt b { color:#eaf6ff; }
+.mp-room .lock { color:#ffc23d; font-size:11px; }
+#mp-empty { padding:22px 12px; text-align:center; font-size:12px; color:#42607a; letter-spacing:.1em; }
+#mp-key-prompt { margin-top:10px; padding:10px 12px; border:1px solid #2b4a63; background:#060d18; }
+#mp-key-prompt.hidden { display:none; }
+#mp-key-prompt .kp-title { font-size:11px; color:#ffc23d; letter-spacing:.08em; margin-bottom:6px; }
+#mp-key-prompt .kp-row { display:flex; gap:6px; }
+#mp-join-key { flex:1; padding:8px 10px; font-size:13px; color:#eaf6ff;
+  background:#04080f; border:1px solid #1d3b55; outline:none; }
+#mp-join-key:focus { border-color:#21e6ff; }
+#mp-join-key-go, #mp-join-key-cancel { padding:8px 14px; font-size:12px; letter-spacing:.12em; cursor:pointer; }
+#mp-join-key-go { color:#03121a; background:linear-gradient(180deg,#5ef0ff,#21c8e6); border:0; font-weight:700; }
+#mp-join-key-cancel { color:#8fb8cf; background:transparent; border:1px solid #1d3b55; }
+
+#mp-create-form label { margin-top:10px; }
+#mp-room-name, #mp-room-map, #mp-room-key {
+  width:100%; padding:10px 12px; font-size:14px; color:#eaf6ff;
+  background:#060c14; border:1px solid #1d3b55; outline:none; letter-spacing:.04em; }
+#mp-room-name:focus, #mp-room-map:focus, #mp-room-key:focus {
+  border-color:#21e6ff; box-shadow:0 0 0 3px rgba(33,230,255,.10); }
+#mp-room-map { appearance:none; cursor:pointer; }
+#mp-create-go { width:100%; margin-top:16px; padding:12px; font-size:14px; letter-spacing:.2em;
+  color:#03121a; background:linear-gradient(180deg,#5ef0ff,#21c8e6); border:0; cursor:pointer; font-weight:700; }
+#mp-create-go:hover { filter:brightness(1.08); }
+#mp-create-go:disabled { filter:grayscale(.7) brightness(.7); cursor:default; }
+#mp-refresh { margin-top:10px; width:100%; padding:8px; font-size:11px; letter-spacing:.16em;
+  color:#6d8fac; background:transparent; border:1px solid #1d3b55; cursor:pointer; }
+#mp-refresh:hover { color:#21e6ff; border-color:#21e6ff; }
+#mp-back { margin-top:12px; width:100%; padding:8px; font-size:11px; letter-spacing:.12em;
+  color:#5c7b95; background:transparent; border:1px solid transparent; cursor:pointer; }
+#mp-back:hover { color:#21e6ff; border-color:rgba(33,230,255,.3); }
 
 /* 状态条 */
 #mp-hud { position:absolute; top:64px; right:26px; display:flex; gap:14px; align-items:center;
@@ -155,6 +210,13 @@ function el(tag, cls, html) {
   return e;
 }
 
+/** 房名/昵称是玩家输入，插进 innerHTML 前必须转义 */
+function esc(v) {
+  return String(v == null ? '' : v).replace(/[&<>"']/g, (c) => (
+    { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]
+  ));
+}
+
 export class MPUI {
   constructor() {
     const style = document.createElement('style');
@@ -237,12 +299,47 @@ export class MPUI {
     connect.innerHTML = `
       <div id="mp-card">
         <h1>NEON<em>//</em>DIVE <span style="font-size:12px;letter-spacing:.2em;color:#456278">LAN</span></h1>
-        <p class="sub">局域网联机 · 输入昵称进入战场</p>
+        <p class="sub">联机大厅 · 创建或加入一个房间</p>
         <label for="mp-name">昵称</label>
         <input id="mp-name" maxlength="16" autocomplete="off" spellcheck="false" />
-        <button id="mp-go">连 接</button>
+
+        <div id="mp-tabs">
+          <button type="button" data-tab="join" class="on">加入房间</button>
+          <button type="button" data-tab="create">创建房间</button>
+        </div>
+
+        <div id="mp-pane-join">
+          <div id="mp-rooms"><div id="mp-empty">正在读取房间列表…</div></div>
+          <div id="mp-key-prompt" class="hidden">
+            <div class="kp-title" id="mp-key-title">输入房间口令</div>
+            <div class="kp-row">
+              <input id="mp-join-key" maxlength="32" autocomplete="off" spellcheck="false" placeholder="请输入该房间口令" />
+              <button type="button" id="mp-join-key-go">进 入</button>
+              <button type="button" id="mp-join-key-cancel">取 消</button>
+            </div>
+          </div>
+          <button type="button" id="mp-refresh">刷 新</button>
+        </div>
+
+        <div id="mp-pane-create" class="hidden">
+          <div id="mp-create-form">
+            <label for="mp-room-name">房间名</label>
+            <input id="mp-room-name" maxlength="24" autocomplete="off" spellcheck="false" placeholder="留空则自动命名" />
+            <label for="mp-room-map">地图</label>
+            <select id="mp-room-map">
+              <option value="city">无限城</option>
+              <option value="arena">竞技场</option>
+              <option value="harbor">黄昏港湾</option>
+            </select>
+            <label for="mp-room-key">房间口令（可选，留空则公开）</label>
+            <input id="mp-room-key" maxlength="32" autocomplete="off" spellcheck="false" />
+          </div>
+          <button type="button" id="mp-create-go">创建并进入</button>
+        </div>
+
         <div id="mp-msg"></div>
         <div id="mp-addr"></div>
+        <button type="button" id="mp-back">← 返回模式选择 <span style="opacity:.55">ESC</span></button>
       </div>
     `;
 
@@ -252,9 +349,24 @@ export class MPUI {
     this.wrap = wrap;
     this.connectPanel = connect;
     this.nameInput = connect.querySelector('#mp-name');
-    this.goBtn = connect.querySelector('#mp-go');
+    this.roomsEl = connect.querySelector('#mp-rooms');
+    this.keyPromptEl = connect.querySelector('#mp-key-prompt');
+    this.keyTitleEl = connect.querySelector('#mp-key-title');
+    this.joinKeyInput = connect.querySelector('#mp-join-key');
+    this.joinKeyGoBtn = connect.querySelector('#mp-join-key-go');
+    this.joinKeyCancelBtn = connect.querySelector('#mp-join-key-cancel');
+    this._pendingLockedRoom = null;
+    this.refreshBtn = connect.querySelector('#mp-refresh');
+    this.createBtn = connect.querySelector('#mp-create-go');
+    this.roomNameInput = connect.querySelector('#mp-room-name');
+    this.mapSelect = connect.querySelector('#mp-room-map');
+    this.roomKeyInput = connect.querySelector('#mp-room-key');
+    this.tabBtns = [...connect.querySelectorAll('#mp-tabs button')];
+    this.paneJoin = connect.querySelector('#mp-pane-join');
+    this.paneCreate = connect.querySelector('#mp-pane-create');
     this.msgEl = connect.querySelector('#mp-msg');
     this.addrEl = connect.querySelector('#mp-addr');
+    this.backBtn = connect.querySelector('#mp-back');
 
     this.pingEl = hud.querySelector('#mp-ping');
     this.countEl = hud.querySelector('#mp-count');
@@ -318,40 +430,166 @@ export class MPUI {
 
   onConnect(fn) {
     this._connectFn = fn;
-    const go = () => {
+
+    // ---- 标签页切换：加入 / 创建 ----
+    const setTab = (name) => {
+      for (const b of this.tabBtns) b.classList.toggle('on', b.dataset.tab === name);
+      this.paneJoin.classList.toggle('hidden', name !== 'join');
+      this.paneCreate.classList.toggle('hidden', name !== 'create');
+      if (name === 'join') refreshRooms();
+    };
+    for (const b of this.tabBtns) {
+      b.addEventListener('click', (e) => { e.preventDefault(); setTab(b.dataset.tab); });
+    }
+
+    // ---- 房间列表 ----
+    // 走 HTTP 而不是 WebSocket：还没进房间时不该先占一条 WS 连接。
+    const renderRooms = (data) => {
+      const list = (data && data.rooms) || [];
+      // 轮询每 3 秒来一次，内容没变就别重建 DOM ——
+      // 否则正在点的那一行会在按下和抬起之间被换掉。
+      const sig = JSON.stringify(list);
+      if (sig === this._roomsSig) return;
+      this._roomsSig = sig;
+      if (!list.length) {
+        this.roomsEl.innerHTML = '<div id="mp-empty">还没有房间，去「创建房间」开一间</div>';
+        return;
+      }
+      this.roomsEl.innerHTML = list.map((r) => {
+        const full = r.players >= r.max;
+        const cls = 'mp-room' + (full ? ' full' : '');
+        const sub = r.locked ? '需要口令' : '公开房间';
+        return '<div class="' + cls + '" data-rid="' + esc(r.id) + '" data-locked="' + (r.locked ? '1' : '0') + '" data-rname="' + esc(r.name) + '">'
+          + '<div class="rn">' + esc(r.name) + '<small>' + sub + '</small></div>'
+          + '<div class="rmap">' + esc(r.mapLabel || r.mapId) + '</div>'
+          + '<div class="rcnt"><b>' + r.players + '</b>/' + r.max + '</div>'
+          + '</div>';
+      }).join('');
+    };
+
+    const refreshRooms = async () => {
+      try {
+        const res = await fetch('rooms', { cache: 'no-store' });
+        if (res.ok) renderRooms(await res.json());
+      } catch { /* 服务端没起也不该把整个界面拖垮 */ }
+    };
+    this._refreshRooms = refreshRooms;
+
+    // 3 秒轮询，只在面板可见时拉
+    const poll = () => {
+      if (!this.connectPanel.classList.contains('hidden')) refreshRooms();
+      this._pollTimer = setTimeout(poll, 3000);
+    };
+    setTimeout(() => { refreshRooms(); poll(); }, 60);
+
+    if (this.refreshBtn) {
+      this.refreshBtn.addEventListener('click', (e) => { e.preventDefault(); refreshRooms(); });
+    }
+
+    if (this.backBtn) {
+      this.backBtn.addEventListener('click', (e) => { e.preventDefault(); this.backToMode(); });
+    }
+
+    // ---- 进入（创建 / 加入共用） ----
+    const enter = (opts, label) => {
       if (this._connecting) return;
       const name = (this.nameInput && this.nameInput.value.trim()) || '玩家';
       try { localStorage.setItem('mp.name', name); } catch { /* 隐私模式 */ }
-      // 地图完全由 URL 的 ?mp= 决定（?mp=1 城市 / ?mp=2 竞技场），面板里不再选。
-      const map = (new URLSearchParams(location.search).get('mp') === '2') ? 'arena' : 'city';
       this._connecting = true;
-      if (this.goBtn) { this.goBtn.disabled = true; this.goBtn.textContent = '连接中…'; }
-      this.setMsg('正在连接服务端…');
-      try { this._connectFn(name, map); } catch (e) {
+      if (this.createBtn) this.createBtn.disabled = true;
+      this.setMsg(label || '正在进入…');
+      try {
+        this._connectFn(name, opts);
+      } catch (e) {
         this._connecting = false;
-        if (this.goBtn) { this.goBtn.disabled = false; this.goBtn.textContent = '连 接'; }
-        this.setMsg('连接失败：' + ((e && e.message) || e));
-        console.error('[mp] 连接异常', e);
+        if (this.createBtn) this.createBtn.disabled = false;
+        this.setMsg('进入失败：' + ((e && e.message) || e));
+        console.error('[mp] 进入异常', e);
       }
     };
-    this._connectGo = go;
-    // 1) 直接绑当前按钮
-    if (this.goBtn) this.goBtn.addEventListener('click', go);
-    // 2) 文档级委托兜底：即使面板被重建、按钮被替换，也能接住点击
+    this._enter = enter;
+
+    const hideKeyPrompt = () => {
+      this._pendingLockedRoom = null;
+      if (this.keyPromptEl) this.keyPromptEl.classList.add('hidden');
+      if (this.joinKeyInput) this.joinKeyInput.value = '';
+    };
+    const submitLockedRoom = () => {
+      if (!this._pendingLockedRoom) return;
+      const roomId = this._pendingLockedRoom.id;
+      const roomKey = (this.joinKeyInput && this.joinKeyInput.value || '').trim();
+      if (!roomKey) {
+        this.setMsg('请输入房间口令');
+        this.joinKeyInput?.focus();
+        return;
+      }
+      hideKeyPrompt();
+      enter({ mode: 'join', roomId, roomKey }, '正在验证房间口令…');
+    };
+    if (this.joinKeyGoBtn) this.joinKeyGoBtn.addEventListener('click', (e) => { e.preventDefault(); submitLockedRoom(); });
+    if (this.joinKeyCancelBtn) this.joinKeyCancelBtn.addEventListener('click', (e) => { e.preventDefault(); hideKeyPrompt(); });
+
+    // 点房间行就加入（带口令的房间先展开内联口令输入框，避免口令为空被拒）
+    this.roomsEl.addEventListener('click', (e) => {
+      const el = e.target && e.target.closest ? e.target.closest('.mp-room') : null;
+      if (!el || el.classList.contains('full')) return;
+      if (el.dataset.locked === '1') {
+        this._pendingLockedRoom = { id: el.dataset.rid, name: el.dataset.rname || el.dataset.rid };
+        if (this.keyTitleEl) this.keyTitleEl.textContent = `输入「${this._pendingLockedRoom.name}」的房间口令`;
+        if (this.keyPromptEl) this.keyPromptEl.classList.remove('hidden');
+        if (this.joinKeyInput) { this.joinKeyInput.value = ''; this.joinKeyInput.focus(); }
+        this.setMsg('');
+        return;
+      }
+      hideKeyPrompt();
+      enter({ mode: 'join', roomId: el.dataset.rid }, '正在加入房间…');
+    });
+
+    // 创建并进入
+    if (this.createBtn) {
+      this.createBtn.addEventListener('click', (e) => {
+        e.preventDefault();
+        enter({
+          mode: 'create',
+          roomName: (this.roomNameInput && this.roomNameInput.value || '').trim(),
+          mapId: (this.mapSelect && this.mapSelect.value) || 'city',
+          roomKey: (this.roomKeyInput && this.roomKeyInput.value || '').trim(),
+        }, '正在创建房间…');
+      });
+    }
+
+    // 昵称回车 = 加入第一间可进的房（跟老流程手感一致）
     if (!this._delegated) {
       this._delegated = true;
-      document.addEventListener('click', (e) => {
-        const t = e.target;
-        if (!t || !t.closest) return;
-        if (t.closest('#mp-go')) { e.preventDefault(); this._connectGo && this._connectGo(); }
-      }, true);
       document.addEventListener('keydown', (e) => {
-        if (e.key === 'Enter' && e.target && e.target.id === 'mp-name') {
-          e.preventDefault(); this._connectGo && this._connectGo();
+        // 大厅里按 ESC 回模式选择。正在输入时只退焦，避免手滑丢掉已填内容。
+        if (e.key === 'Escape') {
+          if (this.connectPanel.classList.contains('hidden')) return;
+          const ae = document.activeElement;
+          if (ae && /^(INPUT|SELECT|TEXTAREA)$/.test(ae.tagName)) {
+            e.preventDefault();
+            ae.blur();
+            return;
+          }
+          e.preventDefault();
+          this.backToMode();
+          return;
+        }
+        if (e.key === 'Enter' && e.target && e.target.id === 'mp-join-key') {
+          e.preventDefault();
+          submitLockedRoom();
+          return;
+        }
+        if (e.key === 'Enter' && e.target && (e.target.id === 'mp-name' || e.target.id === 'mp-room-name' || e.target.id === 'mp-room-key')) {
+          e.preventDefault();
+          const first = this.roomsEl && this.roomsEl.querySelector('.mp-room:not(.full)[data-locked="0"]');
+          if (e.target.id === 'mp-name' && first) this._enter({ mode: 'join', roomId: first.dataset.rid }, '正在加入房间…');
+          else if (this.createBtn) this.createBtn.click();
         }
       }, true);
     }
   }
+
   setMsg(t, ok = false) {
     this.msgEl.textContent = t || '';
     this.msgEl.style.color = ok ? '#35f0a0' : '#ff8fa8';
@@ -361,10 +599,28 @@ export class MPUI {
     this.connectPanel.classList.add('hidden');
   }
 
+  /** 回到「单人 / 联机」选择界面。只清模式记忆，口令保留（不必重输）。 */
+  backToMode() {
+    // 入口层是 localStorage + sessionStorage 双写，这里也要双清，
+    // 并同步清理地址栏残留的 ?map / ?mp / ?solo / ?reset（保留访问口令 ?k=）。
+    for (const k of ['mp.mode', 'mp.map', 'mp.pending']) {
+      try { localStorage.removeItem(k); } catch { /* ignore */ }
+      try { sessionStorage.removeItem(k); } catch { /* ignore */ }
+    }
+    try {
+      const u = new URL(location.href);
+      for (const p of ['mp', 'solo', 'map', 'reset']) u.searchParams.delete(p);
+      location.href = u.pathname + (u.search || '');
+      return;
+    } catch { /* fallback */ }
+    location.reload();
+  }
+
   showConnect() {
     this.connectPanel.classList.remove('hidden');
-    this.goBtn.disabled = false;
-    this.goBtn.textContent = '连 接';
+    this._connecting = false;
+    if (this.createBtn) this.createBtn.disabled = false;
+    if (this._refreshRooms) this._refreshRooms();
   }
 
   setConnected(v) {
@@ -499,6 +755,8 @@ export function weaponLabel(id) {
     case 'shotgun': return 'PEACEKEEPER';
     case 'sniper': return 'KRABER';
     case 'laser': return 'CHARGERIFLE';
+    case 'prowler': return 'PROWLER';
+    case 'havoc': return 'HAVOC';
     case 'knife': return '传家宝';
     case 'fall': return '坠落';
     default: return '未知武器';
@@ -538,6 +796,16 @@ export function weaponGlyph(wpn) {
         + '<rect x="34" y="8" width="14" height="3" rx="1"/>'
         + '<rect x="12" y="8" width="16" height="1.6" opacity=".55"/>'
         + '<rect x="14" y="13" width="5" height="4"/>' + close;
+    case 'prowler':
+      return open + '<rect x="10" y="6" width="26" height="6" rx="1.5"/>'
+        + '<rect x="36" y="7.5" width="9" height="3"/>'
+        + '<rect x="18" y="12" width="6" height="6" rx="1"/>'
+        + '<rect x="18" y="4" width="6" height="2" opacity=".75"/>' + close;
+    case 'havoc':
+      return open + '<rect x="6" y="7" width="28" height="5.5" rx="1"/>'
+        + '<rect x="34" y="7.8" width="15" height="3.2"/>'
+        + '<rect x="15" y="4" width="10" height="2.6" rx="1"/>'
+        + '<rect x="19" y="12.5" width="5" height="5.5"/>' + close;
     case 'knife':
       return open + '<path d="M8 13 L30 5 L46 5 L30 12 Z"/>'
         + '<rect x="4" y="12" width="9" height="3" rx="1"/>' + close;

@@ -44,6 +44,26 @@ export function shapeAxis(v, dz, curve = 'classic') {
   return raw < 0 ? -shaped : shaped;
 }
 
+/**
+ * 圆形径向死区 + 径向响应曲线（避免轴向死区造成的十字磁吸与对角线角度畸变）。
+ * @param {number} x
+ * @param {number} y
+ * @param {number} dz 径向死区 [0, 0.5]
+ * @param {'classic'|'linear'} curve
+ * @returns {[number, number]}
+ */
+export function shapeStick(x, y, dz, curve = 'classic') {
+  const rx = Number(x) || 0;
+  const ry = Number(y) || 0;
+  const mag = Math.hypot(rx, ry);
+  const d = Math.max(0, Math.min(0.5, Number(dz) || 0));
+  if (mag <= d) return [0, 0];
+  const t = Math.min(1, (mag - d) / Math.max(1e-6, 1 - d));
+  const shaped = curve === 'linear' ? t : t * t;
+  const scale = shaped / mag;
+  return [rx * scale, ry * scale];
+}
+
 /** 该按钮当前是否按下（兼容模拟扳机） */
 function buttonDown(btn) {
   if (!btn) return false;
@@ -71,8 +91,30 @@ export class GamepadInput {
     /** 上一帧按钮状态，用于边沿检测 */
     this.prev = [];
     this._wasConnected = false;
-    /** 上一帧参与映射的动作名，断连时逐个补发 release */
-    this._activeActions = new Set();
+    /** 当前真正处于按下状态的动作，断连或失活时只释放它们（避免未按过的动作误发 release） */
+    this._pressedActions = new Set();
+  }
+
+  /** 快照当前已按下的物理键但不触发回调（供改键捕获首帧防误触） */
+  syncPrev() {
+    const pad = this._pick();
+    this.prev = [];
+    if (!pad) return;
+    this._wasConnected = true;
+    this.connected = true;
+    this.index = pad.index;
+    this.id = pad.id || '';
+    if (!pad.buttons) return;
+    for (let i = 0; i < pad.buttons.length; i++) {
+      this.prev[i] = buttonDown(pad.buttons[i]);
+    }
+  }
+
+  /** 释放当前所有按住的手柄动作（断连 / 切回键鼠 / 打开菜单时调用） */
+  releaseAll() {
+    if (!this._pressedActions.size) return;
+    for (const action of this._pressedActions) this.onAction(action, false);
+    this._pressedActions.clear();
   }
 
   /** 取第一个「非标准映射以外」的已连接手柄 */
@@ -89,8 +131,9 @@ export class GamepadInput {
   /**
    * 每帧调用一次。读取摇杆与按键，返回自身便于链式使用。
    * @param {object} settings 设置对象（读 padDeadzone / padCurve）
+   * @param {{ emitActions?: boolean }} [opts] emitActions=false 时只更新连接/摇杆状态并释放已按动作
    */
-  poll(settings) {
+  poll(settings, { emitActions = true } = {}) {
     const pad = this._pick();
 
     if (!pad) {
@@ -100,9 +143,7 @@ export class GamepadInput {
         this.id = '';
         this.index = -1;
         this.prev = [];
-        // 断连时把已映射的动作全部补发 release，避免「松开手柄还在开火」
-        for (const action of this._activeActions) this.onAction(action, false);
-        this._activeActions.clear();
+        this.releaseAll();
       }
       this.rx = this.ry = this.lx = this.ly = 0;
       return this;
@@ -122,11 +163,24 @@ export class GamepadInput {
     const curve = settings?.padCurve === 'linear' ? 'linear' : 'classic';
 
     const axes = pad.axes || [];
-    this.rx = shapeAxis(axes[2], dz, curve);
-    this.ry = shapeAxis(axes[3], dz, curve);
-    // 移动摇杆用线性曲线：移动不需要「精细微调」，平方反而让小推杆几乎不走
-    this.lx = shapeAxis(axes[0], dz, 'linear');
-    this.ly = shapeAxis(axes[1], dz, 'linear');
+    // 圆形径向死区 + 径向曲线：360° 转向平滑无十字磁吸，对角线不超速
+    [this.rx, this.ry] = shapeStick(axes[2], axes[3], dz, curve);
+    // 左摇杆移动用径向线性曲线，保留完整 360° 走位精度
+    [this.lx, this.ly] = shapeStick(axes[0], axes[1], dz, 'linear');
+
+    // 失活态（键鼠模式 / 未开始 / 设置面板中）：不触发游戏动作，仅释放先前残留按下状态
+    if (!emitActions) {
+      this.releaseAll();
+      const btns = pad.buttons || [];
+      const count = Math.max(btns.length, this.prev.length);
+      for (let i = 0; i < count; i++) {
+        const down = buttonDown(btns[i]);
+        if (down === !!this.prev[i]) continue;
+        this.prev[i] = down;
+        this.onButton(i, down);
+      }
+      return this;
+    }
 
     // 动作映射每帧从设置构建（14 项，成本可忽略，且天然跟随改键生效）
     const binds = (settings && typeof settings.padBinds === 'object' && settings.padBinds) || FALLBACK_BINDS;
@@ -144,9 +198,16 @@ export class GamepadInput {
       this.prev[i] = down;
       this.onButton(i, down);
       const action = byIndex.get(i);
-      if (action) this.onAction(action, down);
+      if (action) {
+        if (down) {
+          this._pressedActions.add(action);
+          this.onAction(action, true);
+        } else if (this._pressedActions.delete(action)) {
+          // 只对真正触发过 down 的动作发 release，防止菜单态按下→回局内松手产生幽灵释放
+          this.onAction(action, false);
+        }
+      }
     }
-    this._activeActions = new Set(byIndex.values());
 
     return this;
   }

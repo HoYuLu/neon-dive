@@ -4,6 +4,12 @@ import { PhysicsWorld, rayBox, rayCylinderY } from './physics.js';
 import { loadKit } from './kit.js';
 import { clone as skeletonClone } from 'three/addons/utils/SkeletonUtils.js';
 
+const _WHITE = new THREE.Color(0xffffff);
+const _eMoveDir = new THREE.Vector3();
+const _eSide = new THREE.Vector3();
+const _eFwd = new THREE.Vector3();
+const _eTan = new THREE.Vector3();
+
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 const lerp = (a, b, t) => a + (b - a) * t;
 const damp = (a, b, l, dt) => lerp(a, b, 1 - Math.exp(-l * dt));
@@ -298,6 +304,23 @@ export class Enemy {
     this.root.position.copy(this.pos);
     scene.add(this.root);
     this._aabb = { min: new THREE.Vector3(), max: new THREE.Vector3() };
+    this._qBuf = [];
+    this._flashMeshes = [];
+    this._wasFlashing = false;
+    this._losCached = false;
+    this._losTimer = Math.random() * 0.12;
+    this._collectFlashMeshes(this.root);
+  }
+
+  _collectFlashMeshes(target) {
+    this._flashMeshes.length = 0;
+    const P = this.parts;
+    target.traverse((o) => {
+      if (o.isMesh && o.material && o.material.emissive && o !== P.hpBar && o !== P.hpBarBg && o !== P.shieldBar) {
+        if (!o.userData._base) o.userData._base = o.material.emissive.clone();
+        this._flashMeshes.push(o);
+      }
+    });
   }
 
   /** 用公开仓库的角色模型（Kenney CC0，带 idle/walk/jump）替换程序化人形 */
@@ -308,9 +331,20 @@ export class Enemy {
     const src = kit && kit['character'];
     if (!src || !src.scene || this.kitVisual) return;
     const model = skeletonClone(src.scene);
+    const disposedMats = new Set();
     for (const key of ['torso', 'head', 'legL', 'legR', 'armL', 'armR', 'gun']) {
       const part = this.parts[key];
-      if (part && part.parent) part.parent.remove(part);
+      if (!part) continue;
+      if (part.parent) part.parent.remove(part);
+      part.traverse((o) => {
+        if (o.isMesh) {
+          o.geometry?.dispose?.();
+          if (o.material && !disposedMats.has(o.material)) {
+            disposedMats.add(o.material);
+            o.material.dispose?.();
+          }
+        }
+      });
     }
     this.parts.root.add(model);
     model.updateMatrixWorld(true);
@@ -336,6 +370,7 @@ export class Enemy {
     });
     console.log('[kit] enemy visual ->', src.animations.map((a) => a.name).join('/'), 'scale', sc.toFixed(2));
     this.kitVisual = model;
+    this._collectFlashMeshes(model);
     if (src.animations && src.animations.length) {
       this.mixer = new THREE.AnimationMixer(model);
       this.actions = {};
@@ -496,7 +531,12 @@ export class Enemy {
     const box = this.getAABB();
     const min = [box.min.x, box.min.y, box.min.z];
     const max = [box.max.x, box.max.y, box.max.z];
-    for (const b of this.physics.boxes) {
+    const pad = Math.abs(delta) + 0.25;
+    const nearby = this.physics.queryXZ
+      ? this.physics.queryXZ(min[0] - pad, min[2] - pad, max[0] + pad, max[2] + pad, this._qBuf)
+      : this.physics.boxes;
+    for (let i = 0; i < nearby.length; i++) {
+      const b = nearby[i];
       // 建筑外墙薄高体素条交给可见墙的平整碰撞，避免 AI 被体素台阶挡在墙外
       if (axis !== 'y' && b.tag === 'map' && b.max[1] - b.min[1] > 8 &&
           Math.min(b.max[0] - b.min[0], b.max[2] - b.min[2]) <= 1.6) continue;
@@ -590,7 +630,15 @@ export class Enemy {
     }
     const dist = Math.hypot(dx, dz);
     const dy = p.pos.y - this.pos.y;
-    const los = dist < 60 && this._hasLOS();
+    // 视线射线按 ~8Hz 错峰刷新（受击或近身立即重查），AI 反应一致但射线开销降 85%
+    this._losTimer -= dt;
+    if (dist >= 60) {
+      this._losCached = false;
+    } else if (this._losTimer <= 0 || this.hitFlash > 0) {
+      this._losCached = this._hasLOS();
+      this._losTimer = 0.12;
+    }
+    const los = this._losCached;
     // 跨边界时直线 LOS 打不到，近距离直接进入警觉
     if ((los && dist < 34) || dist < 10) this.alerted = true;
     // 开局宽限：给玩家几秒观察与走位
@@ -604,8 +652,8 @@ export class Enemy {
     this.sliding = Math.max(0, this.sliding - dt);
     this.wallrunning = Math.max(0, this.wallrunning - dt);
 
-    // ---- 目标方向 ----
-    let moveDir = new THREE.Vector3();
+    // ---- 目标方向（复用临时向量，避免每帧 GC） ----
+    const moveDir = _eMoveDir.set(0, 0, 0);
     let wantSpeed = this.T.speed * (window.__enemySpeed || 1);
 
     if (this.alerted && !p.dead) {
@@ -622,9 +670,9 @@ export class Enemy {
       } else {
         this.state = 'attack';
         // 侧向移动保持距离
-        const side = new THREE.Vector3(-dz, 0, dx).normalize().multiplyScalar(this.strafeDir);
+        _eSide.set(-dz, 0, dx).normalize().multiplyScalar(this.strafeDir);
         const push = dist < 6 ? -1 : dist > 13 ? 1 : 0;
-        moveDir.copy(side).addScaledVector(new THREE.Vector3(dx, 0, dz).normalize(), push * 0.9);
+        moveDir.copy(_eSide).addScaledVector(_eFwd.set(dx, 0, dz).normalize(), push * 0.9);
         if (moveDir.lengthSq() > 1e-4) moveDir.normalize();
         wantSpeed = this.T.speed * (window.__enemySpeed || 1) * 0.8;
         if (Math.random() < dt * 0.35) this.strafeDir *= -1;
@@ -668,7 +716,7 @@ export class Enemy {
       if (probe) {
         this.wallrunning = 0.9;
         this.wallNormal.set(...probe.normal);
-        const tangent = new THREE.Vector3(-probe.normal[2], 0, probe.normal[0]).normalize();
+        const tangent = _eTan.set(-probe.normal[2], 0, probe.normal[0]).normalize();
         this.vel.x = tangent.x * Math.max(4.2, Math.hypot(this.vel.x, this.vel.z));
         this.vel.z = tangent.z * Math.max(4.2, Math.hypot(this.vel.x, this.vel.z));
         this.vel.y = Math.max(this.vel.y, 1.2);
@@ -777,13 +825,13 @@ export class Enemy {
       const want = this.sliding > 0 || this.wallrunning > 0 ? 'jump' : spd > 0.7 ? 'walk' : 'idle';
       this._setAnim(want);
       const flash = this.hitFlash > 0 ? this.hitFlash / 0.14 : 0;
-      if (flash > 0) {
-        this.kitVisual.traverse((o) => {
-          if (o.isMesh && o.material && o.material.emissive) {
-            if (!o.userData._base) o.userData._base = o.material.emissive.clone();
-            o.material.emissive.copy(o.userData._base).lerp(new THREE.Color(0xffffff), flash * 0.8);
-          }
-        });
+      if (flash > 0 || this._wasFlashing) {
+        this._wasFlashing = flash > 0;
+        for (let i = 0; i < this._flashMeshes.length; i++) {
+          const o = this._flashMeshes[i];
+          o.material.emissive.copy(o.userData._base);
+          if (flash > 0) o.material.emissive.lerp(_WHITE, flash * 0.8);
+        }
       }
       const hpFracK = clamp(this.hp / this.maxHp, 0, 1);
       const shFracK = this.maxShield > 0 ? clamp(this.shield / this.maxShield, 0, 1) : 0;
@@ -833,15 +881,16 @@ export class Enemy {
       P.gun.rotation.x = damp(P.gun.rotation.x, this.alerted ? -0.06 : 0, 6, dt);
     }
 
-    // 中弹闪白
+    // 中弹闪白（仅受击/回退帧更新缓存列表，避免每帧全树 traverse + Color 分配）
     const flash = this.hitFlash > 0 ? this.hitFlash / 0.14 : 0;
-    P.root.traverse((o) => {
-      if (o.isMesh && o.material && o.material.emissive && o !== P.hpBar && o !== P.hpBarBg) {
-        if (!o.userData._base) o.userData._base = o.material.emissive.clone();
+    if (flash > 0 || this._wasFlashing) {
+      this._wasFlashing = flash > 0;
+      for (let i = 0; i < this._flashMeshes.length; i++) {
+        const o = this._flashMeshes[i];
         o.material.emissive.copy(o.userData._base);
-        if (flash > 0) o.material.emissive.lerp(new THREE.Color(0xffffff), flash * 0.9);
+        if (flash > 0) o.material.emissive.lerp(_WHITE, flash * 0.9);
       }
-    });
+    }
 
     // 血条
     const hpFrac = clamp(this.hp / this.maxHp, 0, 1);

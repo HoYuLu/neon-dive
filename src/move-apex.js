@@ -298,13 +298,15 @@ export function slideMove(h, wish, slide, dt, holdingCrouch) {
     x *= k; z *= k;
   }
 
-  // 横向修正：只允许加速到 slide_accel 的幅度，不改变沿绳速度
+  // 横向修正：只允许沿 slide_accel 小幅转向，绝不把衰减后的速度重新顶上去
   if (wish) {
-    accelerate({ x, z }, wish, Math.hypot(x, z), slide.accel, dt);
+    const steered = { x, z };
+    accelerate(steered, wish, reduced, slide.accel, dt);
+    x = steered.x;
+    z = steered.z;
     const sp = Math.hypot(x, z);
-    if (sp > speed && speed > 1e-9) {
-      // 不允许横向修正把速度顶上去
-      const k = speed / sp;
+    if (sp > reduced && reduced > 1e-9) {
+      const k = reduced / sp;
       x *= k; z *= k;
     }
   }

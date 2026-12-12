@@ -5,41 +5,39 @@ import { MOVE } from './config.js';
 const DEG = Math.PI / 180;
 
 const GRAPPLE_RANGE = 850 * 0.0254 * 1.4233;   // 原版 grapple_maxLength=850u → 30.7m
-const GRAPPLE_CD = 15;
+const GRAPPLE_CD = 15;                         // 2 格充能 × 固定 15s 冷却
 // S3 钩索参数：Apex 原始值(inch) × 0.0254 → 米，再 × K 等比换算到我们的移动速度
 // K = 我们冲刺 9.4 / Apex 260 u/s(6.604 m/s) ≈ 1.4233
 const GRAPPLE_K = 1.4233;
 const GU = 0.0254 * GRAPPLE_K;
-const G_RAMP_MIN = 50 * GU;          // 1.81 m/s
-const G_RAMP_MAX = 800 * GU;         // 28.9 m/s
-const G_RAMP_TIME = 1.5;
-const G_ACCEL = 1500 * GU;           // 54.2 m/s²
-const G_DECEL = 425 * GU;            // 15.4 m/s²
-const G_AIR_ACCEL = 650 * GU;        // 23.5 m/s²
-const G_AIR_SPEED_MAX = 420 * GU;    // 15.2 m/s
-const G_GRAV_MIN = 0.25;
-const G_GRAV_MAX = 0.7;
+const G_RAMP_MIN = 80 * GU;          // 2.89 m/s（起手拉扯更干脆）
+const G_RAMP_MAX = 820 * GU;         // 29.6 m/s（高速甩钩上限）
+const G_RAMP_TIME = 1.35;
+const G_ACCEL = 1650 * GU;           // 59.6 m/s²
+const G_DECEL = 360 * GU;            // 13.0 m/s²
+const G_AIR_ACCEL = 740 * GU;        // 26.7 m/s²（切向摆荡推力，无需已有横速即可甩出弧线）
+const G_AIR_SPEED_MAX = 660 * GU;    // 23.8 m/s（钟摆切向速度上限，还原探路者 90° 大弧甩钩）
+const G_GRAV_MIN = 0.24;
+const G_GRAV_MAX = 0.72;
 const G_GRAV_SPEED_REF = 100 * GU;   // 3.6 m/s
-const G_ATTACH_BOOST = 200 * GU;     // 7.2 m/s
-const G_DETACH_BOOST = 200 * GU;
-const G_DETACH_VERT_MAX = 200 * GU;
-const G_SPEED_LOSS = 300 * GU;
-const G_SPEED_LOSS_MIN = 460 * GU;
-const G_DETACH_DIST = 50 * 0.0254;   // 1.27 m
-const G_LOW_SPEED = 250 * GU;        // 9.0 m/s
-const G_LOW_SPEED_TIME = 1.5;
-const G_DETACH_ANGLE = 90 * DEG;
-const G_BLOCKED_TIME = 0.15;
-const G_MAX_ATTACHED = 4.0;
+const G_DETACH_BOOST = 6.8;          // 脱钩过檐垂直小跳（轻松翻上楼顶/龙门吊/磁悬浮）
+const G_DETACH_VERT_MAX = 9.4;
+const G_DETACH_DIST = 1.55;          // 平飞/已过檐时的贴近脱钩距离
+const G_CLIMB_DETACH_DIST = 0.85;    // 上楼钩脚底未过檐前的紧贴距离（防止在屋檐下 1.5m 提前断钩）
+const G_LOW_SPEED = 230 * GU;        // 8.3 m/s
+const G_LOW_SPEED_TIME = 1.4;
+const G_DETACH_ANGLE = 105 * DEG;    // 宽松摆荡断绳角（允许外荡上楼钩侧转 90°~100° 而不瞬断）
+const G_CLIMB_DETACH_ANGLE = 122 * DEG; // 贴近上方屋檐爬升时的宽容视角角
+const G_AWAY_TIME = 0.11;            // 视角偏离防抖缓冲（避免翻檐瞬间 1 帧掠过即断钩）
+const G_BLOCKED_TIME = 0.72;         // 仅真正被厚墙持续阻挡才断钩，允许绳索绕过屋檐/栏杆
+const G_MAX_ATTACHED = 4.2;
 
-// ---- 摆荡强化（绳长约束 + 软切向衰减）----
-// 绳子不只是「朝锚点的加速力场」：记录挂钩时的绳长，拉直后禁止继续远离，
-// 于是只能沿以锚点为球心的球面切向运动 —— 这才是钟摆。
-const G_ROPE_SLACK = 1.06;           // 绳长余量，避免贴脸抖动
-const G_SWING_DECEL = 2.0;           // 绷直摆荡时的切向衰减（原 15.4 两下就把钟摆刹停）
-const G_SWING_TAUT = 0.85;           // dist/ropeLen 超过它就认为在摆荡
-/** 横向速度低于这个值就认为「没在荡」，此时 WASD 不施加横向推力（只拉近） */
-const G_SWING_MIN_TANGENT = 2.0;
+// ---- 摆荡强化（动态收短绳长约束 + 低切向阻尼 + 撑杆跳窗口）----
+const G_ROPE_SLACK = 1.03;           // 绳长微余量，避免贴脸抖动
+const G_SWING_DECEL = 1.35;          // 摆荡时的低切向阻尼，保持钟摆越荡越快
+const G_SWING_TAUT = 0.80;           // dist/ropeLen 超过它即进入钟摆低阻尼段
+const G_SUPER_JUMP_WINDOW = 0.24;    // 命中「咔嚓」后 0.24s 撑杆跳窗口
+const G_PRE_JUMP_BUFFER = 0.14;      // 命中前 0.14s 提前按空格也算进撑杆跳窗口
 // 抓敌人：命中后把对方拉到面前，速度与自身钩锁位移同量级
 const G_ENEMY_PULL_SPEED = 15.0;      // m/s（原 30，减半）
 const G_ENEMY_STOP_DIST = 1.0;        // 目标距离
@@ -65,7 +63,7 @@ const G_ENEMY_GRAB_RADIUS = 1.5;
 
 const PORTAL_CD = 15;
 const TACTICAL_CHARGES = 2;
-const HOOK_SPEED = 100;
+const HOOK_SPEED = 118;
 /**
  * 射线探测距离。传送门能否成立只看两件事：中间墙体厚度、出口落点是否合法，
  * 与入口离玩家多远无关，所以这里放到几乎不构成限制。
@@ -145,13 +143,18 @@ export class TacticalSystem {
       hold: 0,
       slow: 0,
       blocked: 0,
-      ropeLen: 0,          // 挂钩时锁定的绳长，摆荡约束用
+      awayTime: 0,
+      ropeLen: 0,          // 挂钩时锁定的绳长（并随拉近动态收短），摆荡约束用
       enemy: null,         // 抓到敌人时指向它
       willHit: true,       // 出钩时是否预计命中（没命中就飞完自毁）
       grabSent: false,     // 抓远程玩家时只发一次 GRAB 请求
-      // 原版没有这个字段：跳跃是沿触发，不跨帧保存。
-      // 保留一行占位说明，避免后人再加回来吞掉起跳窗口。
+      superJumpWindow: 0,  // 命中「咔嚓」后的撑杆跳窗口倒计时
+      preJumpTimer: 0,     // 飞行末段提前按空格的预输入缓冲
+      superJumped: false,  // 本次钩锁是否已触发撑杆跳
+      wasGroundedAtLatch: false,
+      whip: 0,             // 绳索甩动振幅（发射/刚命中时有弹性抖动，随后绷直）
     };
+    this.sparks = [];
     this.portalPairs = [];
     this.transit = null;
     this.preview = null;
@@ -163,7 +166,6 @@ export class TacticalSystem {
 
     this.rope = null;
     this.hook = null;
-    this.previewMarker = null;
     this.previewA = null;
     this.previewB = null;
     this.portalPool = [];
@@ -171,22 +173,65 @@ export class TacticalSystem {
   }
 
   _initMeshes() {
+    // 1) 金属钢索主体（高张力银青编织索）
     const ropeMat = new THREE.MeshBasicMaterial({
-      color: 0x66e0ff, transparent: true, opacity: 0.85,
+      color: 0x8beaff, transparent: true, opacity: 0.9,
       blending: THREE.AdditiveBlending, depthWrite: false,
     });
-    this.rope = new THREE.Mesh(new THREE.CylinderGeometry(0.02, 0.02, 1, 5, 1, true), ropeMat);
+    this.rope = new THREE.Mesh(new THREE.CylinderGeometry(0.017, 0.017, 1, 6, 1, true), ropeMat);
     this.rope.frustumCulled = false;
     this.rope.visible = false;
     this.scene.add(this.rope);
 
-    const hookMat = new THREE.MeshBasicMaterial({
-      color: 0x9ff6ff, transparent: true, opacity: 0.95,
-      blending: THREE.AdditiveBlending, depthWrite: false,
+    // 2) 14 段动态甩动钢索线（飞行/刚咬合时呈现真实甩绳弹性波纹）
+    const curvePts = new Float32Array(14 * 3);
+    const curveGeo = new THREE.BufferGeometry();
+    curveGeo.setAttribute('position', new THREE.BufferAttribute(curvePts, 3));
+    const curveMat = new THREE.LineBasicMaterial({
+      color: 0xe6fbff, transparent: true, opacity: 0.95,
     });
-    this.hook = new THREE.Mesh(new THREE.SphereGeometry(0.09, 8, 6), hookMat);
-    this.hook.visible = false;
+    this.ropeLine = new THREE.Line(curveGeo, curveMat);
+    this.ropeLine.frustumCulled = false;
+    this.ropeLine.visible = false;
+    this.scene.add(this.ropeLine);
+
+    // 3) 探路者三爪机械钩头
+    const hookGroup = new THREE.Group();
+    const clawMetal = new THREE.MeshStandardMaterial({
+      color: 0xd8e6f2, roughness: 0.3, metalness: 0.85,
+    });
+    const clawGlow = new THREE.MeshBasicMaterial({ color: 0x56f0ff });
+    const hub = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.075, 0.18, 8), clawMetal);
+    hub.rotation.x = Math.PI / 2;
+    hookGroup.add(hub);
+    const core = new THREE.Mesh(new THREE.SphereGeometry(0.06, 8, 6), clawGlow);
+    hookGroup.add(core);
+    for (let i = 0; i < 3; i++) {
+      const a = (i / 3) * Math.PI * 2;
+      const prong = new THREE.Mesh(new THREE.BoxGeometry(0.025, 0.025, 0.2), clawMetal);
+      prong.position.set(Math.cos(a) * 0.075, Math.sin(a) * 0.075, -0.06);
+      prong.rotation.set(Math.sin(a) * 0.45, -Math.cos(a) * 0.45, a);
+      hookGroup.add(prong);
+    }
+    hookGroup.visible = false;
+    this.hook = hookGroup;
     this.scene.add(this.hook);
+
+    // 4) 命中锚点金属火花池（12 颗复用，零 GC）
+    const sparkGeo = new THREE.BoxGeometry(0.045, 0.045, 0.14);
+    for (let i = 0; i < 12; i++) {
+      const sm = new THREE.Mesh(
+        sparkGeo,
+        new THREE.MeshBasicMaterial({
+          color: i % 2 ? 0xffe29a : 0x78f4ff,
+          transparent: true, opacity: 0.95,
+          blending: THREE.AdditiveBlending, depthWrite: false,
+        }),
+      );
+      sm.visible = false;
+      this.scene.add(sm);
+      this.sparks.push({ mesh: sm, vel: new THREE.Vector3(), life: 0, maxLife: 0.32 });
+    }
 
     // 传送门信标弹：命中后才长出门，飞行途中是这颗发光弹
     const probeMat = new THREE.MeshBasicMaterial({
@@ -205,24 +250,6 @@ export class TacticalSystem {
       travel: 0,
       pv: null,
     };
-
-    this.previewMarker = new THREE.Group();
-    // 两套材质分开存：可勾时青色，超出射程时红色，环的大小一致
-    this._previewRingMat = new THREE.MeshBasicMaterial({
-      color: 0x66ffcc, transparent: true, opacity: 0.95, side: THREE.DoubleSide,
-      blending: THREE.AdditiveBlending, depthWrite: false, depthTest: false,
-    });
-    this._previewDotMat = new THREE.MeshBasicMaterial({
-      color: 0xffffff, transparent: true, opacity: 0.9,
-      blending: THREE.AdditiveBlending, depthWrite: false, depthTest: false,
-    });
-    const ring = new THREE.Mesh(new THREE.RingGeometry(0.16, 0.23, 24), this._previewRingMat);
-    ring.renderOrder = 950;
-    const dot = new THREE.Mesh(new THREE.CircleGeometry(0.045, 16), this._previewDotMat);
-    dot.renderOrder = 951;
-    this.previewMarker.add(ring, dot);
-    this.previewMarker.visible = false;
-    this.scene.add(this.previewMarker);
 
     this.previewA = this._makePortal(0x45dfff);
     this.previewB = this._makePortal(0xff55d8);
@@ -292,8 +319,13 @@ export class TacticalSystem {
     this.grapple.active = false;
     this.grapple.phase = 'none';
     this.player.noAirControl = false;
+    this.player.grappleRoll = 0;
+    this.audio?.updateGrappleWinch?.(false, 0);
     this.rope.visible = false;
+    if (this.ropeLine) this.ropeLine.visible = false;
     this.hook.visible = false;
+    for (const sp of this.sparks) { sp.life = 0; sp.mesh.visible = false; }
+    this.hud?.setGrappleReticle?.('off', 0);
     this.transit = null;
     this._clearPortals();
     this._clearPreview();
@@ -350,38 +382,52 @@ export class TacticalSystem {
     }
     this.msgTimer = Math.max(0, this.msgTimer - dt);
 
-    if (input.tacticalPressed) {
-      if (this.grapple.active) {
-        this._releaseGrapple();
-        this._ignoreTRelease = true;
+    // 钩锁模式：按下 T 立即发射（0 延迟），再按 T 主动脱钩；
+    // 穿越门模式：保持按住预览、松手释放。
+    if (this.mode === 'grapple') {
+      if (input.tacticalPressed) {
+        if (this.grapple.active) {
+          this._detachGrapple(true);
+        } else if (this.charges > 0) {
+          const g = this._computeGrapple();
+          this.charges -= 1;
+          if (this.cooldown <= 0) this.cooldown = this.cooldownMax;
+          this._startGrapple(g.anchor, g.dist, g.enemy || null, !!g.valid);
+        } else {
+          this._flash(`冷却 ${this.cooldown.toFixed(1)}s`);
+        }
+      }
+      // 常驻预览与探路者中央准心环：无需按住 T，瞄准即反馈是否在 30.7m 射程内
+      const grappReady = !this.grapple.active && this.charges > 0 && !this.transit;
+      if (grappReady) {
+        this._updatePreview();
       } else {
+        this.preview = null;
+        this.hud?.setGrappleReticle?.('off', 0);
+      }
+    } else {
+      this.hud?.setGrappleReticle?.('off', 0);
+      if (input.tacticalPressed) {
         this._ignoreTRelease = false;
         this._updatePreview();
       }
-    }
-    if (input.tacticalHeld && !this._ignoreTRelease && !this.grapple.active) {
-      this._updatePreview();
-    }
-    // 常驻预览：只要当前选的是钩爪、没在牵引、还有充能，
-    // 准心位置就一直显示预计落点（青色可勾 / 红色超出），不需要按住 T。
-    const grappReady = this.mode === 'grapple'
-      && !this.grapple.active
-      && this.charges > 0
-      && !this.transit;
-    if (grappReady) this._updatePreview();
-    else if (this.mode === 'grapple') this.previewMarker.visible = false;
-
-    if (input.crouchPressed && this.preview) {
-      this._clearPreview();
-      this._ignoreTRelease = true;
-    }
-    if (input.tacticalReleased) {
-      if (!this._ignoreTRelease) this._commitPreview();
-      this._clearPreview();
-      this._ignoreTRelease = false;
+      if (input.tacticalHeld && !this._ignoreTRelease) {
+        this._updatePreview();
+      }
+      if (input.crouchPressed && this.preview) {
+        this._clearPreview();
+        this._ignoreTRelease = true;
+      }
+      if (input.tacticalReleased) {
+        if (!this._ignoreTRelease) this._commitPreview();
+        this._clearPreview();
+        this._ignoreTRelease = false;
+      }
     }
 
     if (this.grapple.active) this._updateGrapple(dt, input);
+    else this.audio?.updateGrappleWinch?.(false, 0);
+    if (this.sparks.length) this._updateSparks(dt);
     if (this.portalPairs.length) this._updatePortals(dt);
     this._updatePortalProbe(dt);
     this._updateHud();
@@ -445,26 +491,21 @@ export class TacticalSystem {
         this.preview = { mode: 'portal', valid: false, reason: c.reason };
         this.hud?.setTacticalHint?.('穿越门', c.reason, 'bad');
       }
-      this.previewMarker.visible = false;
       return;
     }
 
     const g = this._computeGrapple();
-    // 不管能不能勾，都画出预览点：可勾是青色，超出射程是同尺寸的红色。
-    // 不再往准心下面写文字提示（玩家自己能看出来）。
     this.preview = {
       mode: 'grapple',
       valid: g.valid,
       anchor: g.anchor,
       dist: g.dist,
       reason: g.reason,
-      enemy: g.enemy || null,     // 关键：出钩时靠它区分「抓人」还是「抓墙」
+      enemy: g.enemy || null,
     };
-    this.previewMarker.position.copy(g.anchor);
-    this.previewMarker.quaternion.copy(this.camera.quaternion);
-    this.previewMarker.visible = true;
-    if (this._previewRingMat) this._previewRingMat.color.setHex(g.valid ? 0x66ffcc : 0xff3b52);
-    if (this._previewDotMat) this._previewDotMat.color.setHex(g.valid ? 0xffffff : 0xff8fa0);
+    // 探路者中央准心环（亮青蓝=可勾，琥珀=锁定敌人，暗灰=超程）
+    const reticleMode = g.enemy ? 'enemy' : (g.valid ? 'ready' : 'far');
+    this.hud?.setGrappleReticle?.(reticleMode, g.dist);
     this.hud?.setTacticalHint?.(null);
     this.previewA.group.visible = false;
     this.previewB.group.visible = false;
@@ -473,7 +514,6 @@ export class TacticalSystem {
 
   _clearPreview() {
     this.preview = null;
-    this.previewMarker.visible = false;
     this.previewA.group.visible = false;
     this.previewB.group.visible = false;
     this.previewLine.visible = false;
@@ -566,19 +606,85 @@ export class TacticalSystem {
     g.start.copy(this._handPos());
     g.hookPos.copy(g.start);
     g.travel = 0;
-    g.travelTime = clamp(dist / HOOK_SPEED, 0.03, 0.6);
+    g.travelTime = clamp(dist / HOOK_SPEED, 0.025, 0.36);
     g.time = 0;
     g.hold = 0;
     g.slow = 0;
     g.blocked = 0;
+    g.superJumpWindow = 0;
+    g.preJumpTimer = 0;
+    g.superJumped = false;
+    g.wasGroundedAtLatch = false;
+    g.whip = 1.0;
     g.ropeLen = Math.max(2.0, dist) * G_ROPE_SLACK;
     this.player.noAirControl = false;
+    this.player.grappleRoll = 0;
     this.rope.visible = true;
+    if (this.ropeLine) this.ropeLine.visible = true;
     this.hook.visible = true;
     this.hook.position.copy(g.hookPos);
     this.cooldownMax = GRAPPLE_CD;
+    this.audio?.playGrappleFire?.();
     this._updateRope();
-    this._flash('钩锁飞行');
+    this._flash('钩锁发射');
+  }
+
+  _spawnSparks(pos) {
+    for (let i = 0; i < this.sparks.length; i++) {
+      const sp = this.sparks[i];
+      sp.mesh.position.copy(pos);
+      sp.mesh.visible = true;
+      const a = (i / this.sparks.length) * Math.PI * 2 + (Math.random() - 0.5) * 0.4;
+      const speed = 3.2 + Math.random() * 5.8;
+      sp.vel.set(Math.cos(a) * speed, 1.5 + Math.random() * 4.2, Math.sin(a) * speed);
+      sp.maxLife = 0.22 + Math.random() * 0.16;
+      sp.life = sp.maxLife;
+      sp.mesh.material.opacity = 1;
+    }
+  }
+
+  _updateSparks(dt) {
+    for (const sp of this.sparks) {
+      if (sp.life <= 0) continue;
+      sp.life -= dt;
+      if (sp.life <= 0) {
+        sp.life = 0;
+        sp.mesh.visible = false;
+        continue;
+      }
+      sp.vel.y -= 18 * dt;
+      sp.mesh.position.addScaledVector(sp.vel, dt);
+      sp.mesh.lookAt(sp.mesh.position.clone().add(sp.vel));
+      sp.mesh.material.opacity = sp.life / sp.maxLife;
+    }
+  }
+
+  /** 探路者招牌「听声咔嚓按空格」撑杆跳（Slingshot Super-Jump） */
+  _triggerSuperJump(dir) {
+    const g = this.grapple;
+    if (g.superJumped) return;
+    g.superJumped = true;
+    g.superJumpWindow = 0;
+    g.preJumpTimer = 0;
+    const p = this.player;
+    const v = p.vel;
+    // 强力垂直抛射 + 轻微朝前切向助推，拉出标志性高弧线甩钩轨迹
+    v.y = Math.max(v.y + MOVE.jumpVel * 0.9, MOVE.jumpVel * 1.36);
+    const fwd = p.forwardVector(new THREE.Vector3());
+    fwd.y = 0;
+    if (fwd.lengthSq() > 1e-4) {
+      fwd.normalize();
+      v.x += fwd.x * 3.4;
+      v.z += fwd.z * 3.4;
+    }
+    p.onGround = false;
+    p.state = STATE.AIR;
+    p.jumpCount = Math.max(p.jumpCount, 1);
+    p.camKickX = (p.camKickX || 0) + 0.022;
+    this.audio?.jump?.();
+    this._flash('超级撑杆跳');
+    // 略微收紧初始绳长上限，防止起跳后瞬间松弛
+    if (dir) g.ropeLen = Math.max(2.0, g.ropeLen * 0.96);
   }
 
   _releaseGrapple() {
@@ -599,22 +705,48 @@ export class TacticalSystem {
     this.grapple.hold = 0;
     this.grapple.slow = 0;
     this.grapple.blocked = 0;
+    this.grapple.awayTime = 0;
+    this.grapple.superJumpWindow = 0;
+    this.grapple.preJumpTimer = 0;
+    this.grapple.superJumped = false;
     this.player.noAirControl = false;
     this.player.gravityScale = 1;
+    this.player.grappleRoll = 0;
+    this.audio?.updateGrappleWinch?.(false, 0);
     this.rope.visible = false;
+    if (this.ropeLine) this.ropeLine.visible = false;
     this.hook.visible = false;
   }
 
   /**
-   * 脱钩：竖直补 200u(换算) 上限 200u；水平速度完整保留（动量守恒，不削减）。
+   * 脱钩：保留完整高速水平动量（衔接落地滑铲），并给过檐垂直小跳助推。
    */
   _detachGrapple(withBoost) {
+    const v = this.player.vel;
+    const horiz = Math.hypot(v.x, v.z);
     if (withBoost) {
-      const v = this.player.vel;
       if (v.y < G_DETACH_VERT_MAX) {
         v.y = Math.min(G_DETACH_VERT_MAX, v.y + G_DETACH_BOOST);
       }
+      // 上楼钩贴墙到达屋檐时，水平速度常被墙面清零；补一脚朝向屋檐内侧的跨檐推力，稳稳落上楼顶
+      const a = this.grapple.anchor;
+      const hx = a.x - this.player.pos.x;
+      const hz = a.z - this.player.pos.z;
+      const hd = Math.hypot(hx, hz);
+      if (a.y > this.player.pos.y - 0.6 && hd > 0.05 && hd < 2.6) {
+        const nx = hx / hd, nz = hz / hd;
+        const into = v.x * nx + v.z * nz;
+        if (into < 3.4) {
+          v.x += nx * (3.4 - into);
+          v.z += nz * (3.4 - into);
+        }
+      }
     }
+    // 把摆荡高速写入空中保速下限，落地接 C 滑铲即可丝滑延续高速
+    if (horiz > MOVE.sprintSpeed) {
+      this.player.airSpeedFloor = Math.max(this.player.airSpeedFloor || 0, Math.min(27, horiz));
+    }
+    this.audio?.playGrappleDetach?.(!!withBoost && horiz > 12);
     this._releaseGrapple();
   }
 
@@ -694,47 +826,63 @@ export class TacticalSystem {
     }
 
     if (g.phase === 'travel') {
+      // 飞行末段若玩家提前按了空格，记入 0.14s 预输入缓冲，命中瞬间立刻接出撑杆跳
+      if (input.jumpPressed && (this.player.onGround || this.player.coyote > 0)) {
+        g.preJumpTimer = G_PRE_JUMP_BUFFER;
+      } else if (g.preJumpTimer > 0) {
+        g.preJumpTimer = Math.max(0, g.preJumpTimer - dt);
+      }
       g.travel += dt;
+      g.whip = Math.max(0.25, 1 - g.travel / Math.max(0.01, g.travelTime) * 0.7);
       const t = Math.min(1, g.travel / Math.max(0.01, g.travelTime));
       g.hookPos.lerpVectors(g.start, g.anchor, t);
       this._updateRope();
       if (t >= 1) {
-        // 飞完还没勾到东西：自毁，且不进冷却（退还这次充能）
+        // 飞完还没勾到东西：自毁并播放空回音，退还这次充能
         if (!g.willHit) {
-          const anchor = g.anchor;
+          this.audio?.playGrappleMiss?.();
           this._releaseGrapple();
           this.charges = Math.min(this.maxCharges, this.charges + 1);
           this._flash('钩锁落空');
           return;
         }
-        // 命中敌人：进入拉敌人分支
+        // 命中敌人：播放咬合音与火花，进入拉敌人分支
         if (g.enemy && g.enemy.alive) {
           g.phase = 'pullEnemy';
           g.time = 0;
-          // 只冻结本机 AI。远程玩家的位置权威在他自己手里（由 GRAB 协议驱动），
-          // 这里要是冻上，抓人端就看不到他走过来 —— 表现是「一直在原地，然后突然出现在面前」。
+          g.whip = 0.2;
+          this.audio?.playGrappleLatch?.(true);
+          this._spawnSparks(g.anchor);
           if (!g.enemy.isRemote) g.enemy.frozen = true;
           this.player.noAirControl = false;
           this.player.gravityScale = 1;
           this._flash('抓到敌人');
           return;
         }
-        // 原版：钩子到位的瞬间只给一次 attachVerticalBoost（竖直速度抬到 200u），
-        // 不冻结玩家。旧版这里的 0.3s「抓地停顿」是本项目自加的，已移除。
+        // 命中实体墙面/地面：播放标志性清脆「咔嚓 CLANK」+ 锚点火花 + 相机微振 + 开启撑杆跳窗口
         g.phase = 'pull';
         g.time = 0;
         g.slow = 0;
         g.blocked = 0;
-        // 挂钩不给竖直弹射：钩索不会「自动起跳」，起跳完全交给玩家按空格。
+        g.awayTime = 0;
+        g.whip = 0.55;
+        g.wasGroundedAtLatch = this.player.onGround || this.player.coyote > 0;
+        g.superJumpWindow = g.wasGroundedAtLatch ? G_SUPER_JUMP_WINDOW : 0;
+        const body0 = this.player.pos.clone();
+        body0.y += 1.0;
+        g.ropeLen = Math.max(2.0, g.anchor.distanceTo(body0) * G_ROPE_SLACK);
+        this.audio?.playGrappleLatch?.(false);
+        this._spawnSparks(g.anchor);
+        this.player.camKickX = (this.player.camKickX || 0) + 0.012;
+        this.player.shake = Math.min(1, (this.player.shake || 0) + 0.12);
         this.player.gravityScale = G_GRAV_MAX;
-        // 进入 pull 的当帧就要交出控制权，否则这一帧 player.update 还会按 gravityScale
-        // 再减一次重力（实测多扣 0.2508 m/s），挂钩瞬间的弹射被吃掉一截。
         this.player.noAirControl = true;
-        // 原版 grapple.rs:172-193 的 Shooting 分支**完全不检查跳跃**：钩子飞行途中按跳
-        // 只是普通跳跃，不中断、也不记录。所以这里不加任何跳转处理 ——
-        // 「勾住地面后、被拉走前」那一段能自由起跳，正是撑杆跳/超级钩的起跳窗口。
+        if (g.preJumpTimer > 0 && g.wasGroundedAtLatch) {
+          const d0 = g.anchor.clone().sub(body0).normalize();
+          this._triggerSuperJump(d0);
+        }
       } else {
-        // 飞行阶段玩家仍有完整控制权（原版 Shooting 不接管速度），可以正常起跳
+        // 飞行阶段玩家仍有完整控制权（可以正常走位/准备起跳）
         this.player.noAirControl = false;
       }
       return;
@@ -743,6 +891,7 @@ export class TacticalSystem {
     this.player.noAirControl = true;
 
     g.time += dt;
+    g.whip = Math.max(0, g.whip - dt * 4.5);
 
     const body = this.player.pos.clone();
     body.y += 1.0;
@@ -750,57 +899,72 @@ export class TacticalSystem {
     const dist = Math.max(0.0001, to.length());
     const dir = to.multiplyScalar(1 / dist);      // 指向钩点
 
-    // S3 的脱钩条件：视线从钩点转离 >90°、钩点被挡 0.15s、<1.27m、低速 1.5s、4s 上限
-    // 注意 away 是**单向**的：原版判据是 fwd·toHook < cos(90°)，即视线偏离钩点超过 90° 才断。
-    // 只要还在看着钩点的方向（含垂直）就不会断——不是「夹角 >90°」的双向判定，
-    // 因为那样钩点甩到背后时反而不断（fwd·n 仍可能为正），和原版手感相反。
+    // 撑杆跳窗口判定：在「咔嚓」命中后的 0.24s 内按空格即触发超级抛射
+    if (g.superJumpWindow > 0 && !g.superJumped) {
+      g.superJumpWindow = Math.max(0, g.superJumpWindow - dt);
+      if (input.jumpPressed) {
+        this._triggerSuperJump(dir);
+      }
+    }
+
+    // 脱钩条件（针对 Apex 上楼钩/绕檐钩防提前断钩）：
+    //   1) 视线偏离：普通 105°，脚底还在锚点下方爬檐且近距时放宽到 122°，并加 0.11s 防抖缓冲；
+    //   2) 遮挡断绳：忽略距锚点 <1.8m 的屋檐/护栏边缘擦碰，且上升中不累计遮挡，避免绕檐必断；
+    //   3) 贴近脱钩：脚底还在屋檐下方时收紧到 0.85m（不在屋檐下 1.55m 提前松手摔下去），
+    //      脚底接近/越过屋檐高度后恢复 1.55m 顺滑脱钩上楼。
     const eye = this.player.eyePosition;
     const fwdView = this.player.forwardVector(new THREE.Vector3());
     const toHook = g.anchor.clone().sub(eye);
     const dEye = toHook.length();
-    let away = false;
+    const horizDist = Math.hypot(g.anchor.x - this.player.pos.x, g.anchor.z - this.player.pos.z);
+    // 脚底未越过锚点高度（留 +0.08m 过檐余量）前都视为仍在爬檐，避免差 10~20cm 提前断钩撞墙面
+    const climbingUp = g.anchor.y > this.player.pos.y - 0.08;
+    let awayNow = false;
     let blocked = 0;
     if (dEye > 0.5) {
       const n = toHook.clone().multiplyScalar(1 / dEye);
-      away = fwdView.dot(n) < Math.cos(G_DETACH_ANGLE);
-      const cut = this.physics.raycast(eye, n.toArray(), Math.max(0.05, dEye - 0.5));
-      blocked = cut ? g.blocked + dt : 0;
+      const maxAng = (climbingUp && dEye < 5.5) ? G_CLIMB_DETACH_ANGLE : G_DETACH_ANGLE;
+      awayNow = fwdView.dot(n) < Math.cos(maxAng);
+      // 屋檐/墙角在锚点附近 1.8m 内的遮挡属于正常绕檐拉升，不判定为被堵死
+      const checkDist = dEye - 1.8;
+      if (checkDist > 0.4 && this.player.vel.y <= 2.0) {
+        const cut = this.physics.raycast(eye, n.toArray(), checkDist);
+        blocked = cut ? g.blocked + dt : Math.max(0, g.blocked - dt * 2);
+      } else {
+        blocked = Math.max(0, g.blocked - dt * 2);
+      }
     }
+    g.awayTime = awayNow ? g.awayTime + dt : 0;
     g.blocked = blocked;
-    g.slow = this.player.vel.length() < G_LOW_SPEED ? g.slow + dt : 0;
+    g.slow = (this.player.vel.length() < G_LOW_SPEED && !climbingUp) ? g.slow + dt : 0;
 
-    // 空格在这里**不**断绳：它只走 player 的正常起跳，钩索继续挂着。
-    // 主动脱钩只有两个入口 —— T（tacticalPressed）和 C（crouchPressed，见函数开头）。
-    // er-apex 原版把 jumped 也算进 detach，那是它自己的键位习惯，不适合这套操作。
-    if (dist < G_DETACH_DIST || away || blocked > G_BLOCKED_TIME
+    const detachDist = climbingUp ? G_CLIMB_DETACH_DIST : G_DETACH_DIST;
+    const clearedLedge = !climbingUp && (this.player.pos.y >= g.anchor.y + 0.08) && dist < G_DETACH_DIST;
+    if (dist < detachDist || clearedLedge || g.awayTime >= G_AWAY_TIME || blocked > G_BLOCKED_TIME
       || g.slow > G_LOW_SPEED_TIME || g.time > G_MAX_ATTACHED) {
       this._detachGrapple(true);
       return;
     }
-    // 牵引期按空格**不脱钩**（B站教学 BV1rTXoBbEU7 20-54s 实证：
-    // "当听到咔嚓一声时，我们按空格" → 撑杆跳；"如果你空格按慢了，那么就是大家很熟悉的唐勾了"）。
-    // 也就是说空格在 Attached 阶段就是一次普通起跳，钩索继续挂着，
-    // 起跳速度 + 挂钩弹射 + 牵引加速三者叠加，才有撑杆跳的爆发力。
-    // 早期版本这里写了 jumpEdge → _detachGrapple(true)，等于一按空格就断钩，
-    // 撑杆跳被直接废掉。肘钩/主动取消请用 T 键或蹲键。
 
-    // ---- S3 牵引（r5apex 0x1406444C0）----
+    // ---- 探路者核心摆荡与甩钩物理（r5apex 牵引 + 无死锁切向钟摆加速） ----
     const vel = this.player.vel;
     const ramp = G_RAMP_MIN + (G_RAMP_MAX - G_RAMP_MIN) * Math.min(1, g.time / G_RAMP_TIME);
     let along = vel.dot(dir);
     const across = vel.clone().addScaledVector(dir, -along);
     if (along < ramp) along = Math.min(ramp, along + G_ACCEL * dt);
 
-    // 下落那份原样保留：横绳减速不跟重力抢
+    // 下落分量原样保留：横绳减速不跟重力抢
     const kept = new THREE.Vector3();
     if (across.y < 0) {
       kept.y = across.y;
       across.y = 0;
     }
 
-    // WASD：投到垂直绳的平面，朝它方向的那份保留 + Quake 式空中加速
+    // WASD + 视角侧转：投影到垂直绳子的切平面，解除原先 tangential0 > 2.0 的死锁！
+    // 只要你按 A/D 或侧转视角同时按 W，即使起手横速为 0 也能立刻甩出强劲的钟摆弧线。
     const fwdIn = input.fwd || 0;
     const sideIn = input.side || 0;
+    let steeringSide = false;
     if (fwdIn || sideIn) {
       const wish = new THREE.Vector3(
         -Math.sin(this.player.yaw) * fwdIn + Math.cos(this.player.yaw) * sideIn,
@@ -808,30 +972,33 @@ export class TacticalSystem {
         -Math.cos(this.player.yaw) * fwdIn - Math.sin(this.player.yaw) * sideIn,
       );
       const wishLen = Math.min(1, wish.length());
-      const w = wish.clone().addScaledVector(dir, -wish.dot(dir));
-      // 只认「朝钩点」的那一份：按住 W 就是被更快拉过去，不会凭空多出横向速度。
       const radialWish = wish.dot(dir);
       if (radialWish > 0.05) {
-        along += G_AIR_ACCEL * dt * Math.min(1, radialWish) * wishLen;
+        along += G_AIR_ACCEL * 0.75 * dt * Math.min(1, radialWish) * wishLen;
       }
-      // 横向只允许微调「已经在荡」的方向，正对钩点时（across≈0）完全不施加，
-      // 否则一按 W 就被甩出去，失去「沿着绳子飞过去」的手感。
-      const tangential0 = across.length() + kept.length();
-      if (tangential0 > G_SWING_MIN_TANGENT && wishLen > 1e-3 && w.lengthSq() > 1e-6) {
-        w.normalize();
+      const w = wish.clone().addScaledVector(dir, -radialWish);
+      const wLen = w.length();
+      // 只有当输入在垂直绳子方向有明显分量（按 A/D 或视角已偏离钩点 >15° 时按 W）才施加切向甩钩推力；
+      // 正对钩点纯按 W 依然是干脆的直线拉近。
+      if (wLen > 0.24 && wishLen > 1e-3) {
+        steeringSide = true;
+        w.multiplyScalar(1 / wLen);
         const d = across.dot(w);
         if (d > 0) {
           kept.addScaledVector(w, d);
           across.addScaledVector(w, -d);
         }
         const room = G_AIR_SPEED_MAX * wishLen - across.dot(w) - kept.dot(w);
-        if (room > 0) kept.addScaledVector(w, Math.min(G_AIR_ACCEL * dt, room));
+        if (room > 0) kept.addScaledVector(w, Math.min(G_AIR_ACCEL * dt * Math.min(1, wLen * 1.25), room));
       }
     }
 
-    // 绳子绷直（在摆荡）时切向衰减降到 G_SWING_DECEL，否则钟摆两下就被刹停
+    // 动态收短绳长（拉近时不松弛，向外甩时绳子绷紧转化为高切向弧速）
+    if (dist < g.ropeLen) {
+      g.ropeLen = Math.max(2.0, Math.min(g.ropeLen, dist + 0.14));
+    }
     const ropeLen = g.ropeLen || (dist * G_ROPE_SLACK);
-    const swinging = dist > ropeLen * G_SWING_TAUT;
+    const swinging = steeringSide || dist > ropeLen * G_SWING_TAUT || across.length() > 3.0;
     const left = across.length();
     if (left > 1e-4) {
       const decel = swinging ? G_SWING_DECEL : G_DECEL;
@@ -840,13 +1007,19 @@ export class TacticalSystem {
 
     const nv = dir.clone().multiplyScalar(along).add(across).add(kept);
 
-    // 绳长约束：拉直后禁止继续远离，只剩球面切向
+    // 上楼钩贴墙提拉：当锚点仍在脚底上方且玩家已贴近墙面（horizDist < 2.8m），
+    // 把撞墙受阻的拉力转化为稳定向上提拉，顺滑直冲过屋檐而非贴在墙面卡停。
+    if (climbingUp && horizDist < 2.8) {
+      nv.y = Math.max(nv.y, 10.5);
+    }
+
+    // 绳长约束：绷直后禁止继续远离锚点，径向远离分量直接转成球面切向速度
     if (dist > ropeLen) {
-      const radial = nv.dot(dir);          // >0 表示朝锚点飞
+      const radial = nv.dot(dir);
       if (radial < 0) nv.addScaledVector(dir, -radial);
     }
 
-    // 重力缩放：钩点陡在下方时全重力，否则 0.25~0.7（下落/背向钩点越多越接近全重力）
+    // 重力缩放：钩点陡在下方时全重力，否则 0.24~0.72
     let grav = 1;
     if (dir.y >= -0.5) {
       const flat = new THREE.Vector3(dir.x, 0, dir.z);
@@ -857,11 +1030,15 @@ export class TacticalSystem {
     }
     this.player.gravityScale = grav;
 
-    // 牵引期由这里单方面施加重力（player.update 在 noAirControl 时已跳过重力）。
-    // 原版是 kcc::pull(v, gravFrac)，KCC 内部完成积分；等价做法就是在这里减重力。
     nv.y -= MOVE.gravity * grav * dt;
     nv.y = Math.max(nv.y, -60);
     vel.copy(nv);
+
+    // 钟摆相机侧倾（随横向摆荡速度平滑倾斜 ±6.5°）+ 绞盘实时声效
+    const rightVec = new THREE.Vector3(Math.cos(this.player.yaw), 0, -Math.sin(this.player.yaw));
+    const latSpeed = vel.dot(rightVec);
+    this.player.grappleRoll = clamp(-latSpeed * 0.0055, -0.115, 0.115);
+    this.audio?.updateGrappleWinch?.(true, vel.length());
 
     this._updateRope();
   }
@@ -870,8 +1047,9 @@ export class TacticalSystem {
     const start = this.player.eyePosition;
     const dir = this.player.forwardVector(new THREE.Vector3());
     const right = new THREE.Vector3().crossVectors(dir, new THREE.Vector3(0, 1, 0)).normalize();
-    start.addScaledVector(right, 0.22).addScaledVector(dir, 0.25);
-    start.y -= 0.18;
+    // 探路者左手腕部钩爪发射器出绳
+    start.addScaledVector(right, -0.26).addScaledVector(dir, 0.26);
+    start.y -= 0.16;
     return start;
   }
 
@@ -883,10 +1061,37 @@ export class TacticalSystem {
     const v = end.clone().sub(start);
     const len = v.length();
     if (len < 0.05) return;
+    const dirN = v.clone().multiplyScalar(1 / len);
     this.rope.position.copy(start).add(end).multiplyScalar(0.5);
-    this.rope.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), v.clone().normalize());
+    this.rope.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dirN);
     this.rope.scale.set(1, len, 1);
     this.hook.position.copy(end);
+    this.hook.lookAt(start);
+
+    // 更新 14 段动态甩绳波纹线（发射与刚咬合瞬间有明显弹性弧波，拉直后与钢索合一）
+    if (this.ropeLine) {
+      const arr = this.ropeLine.geometry.attributes.position.array;
+      const side = new THREE.Vector3().crossVectors(dirN, new THREE.Vector3(0, 1, 0));
+      if (side.lengthSq() < 1e-4) side.set(1, 0, 0);
+      else side.normalize();
+      const up = new THREE.Vector3().crossVectors(side, dirN).normalize();
+      const amp = g.whip * Math.min(0.45, len * 0.035);
+      const phase = (g.time + g.travel) * 26;
+      const N = 14;
+      for (let i = 0; i < N; i++) {
+        const u = i / (N - 1);
+        const env = Math.sin(u * Math.PI);
+        const wave = Math.sin(u * Math.PI * 3 - phase) * amp * env;
+        const sag = -amp * 0.35 * env;
+        const px = start.x + v.x * u + side.x * wave + up.x * sag;
+        const py = start.y + v.y * u + side.y * wave + up.y * sag;
+        const pz = start.z + v.z * u + side.z * wave + up.z * sag;
+        arr[i * 3 + 0] = px;
+        arr[i * 3 + 1] = py;
+        arr[i * 3 + 2] = pz;
+      }
+      this.ropeLine.geometry.attributes.position.needsUpdate = true;
+    }
   }
 
   /**

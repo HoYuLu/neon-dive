@@ -37,18 +37,25 @@ export const MOVE = {
   jumpBuffer: 0.13,
   jumpCooldown: 0.16,
 
-  slideHoldSpeed: 14,    // 备用：未配置 slideSpeedMul 时的兜底锁定速度
-  slideSpeedMul: 1.5,    // 滑铲速度 = 起滑瞬间速度 × 1.5
-  slideMinSpeedRatio: 0.75, // 起滑门槛：速度必须 > sprintSpeed × 0.75（9.4×0.75 = 7.05）
-  slideFriction: 0.45,   // 1s 后缓慢降速
-  slideSteer: 3.2,
-  slideMinSpeed: 4.4,
-  slideDuration: 4.0,
-  slideCooldown: 0.5,    // 滑铲结束后 0.5s 内不能再滑
-  slideHoldTime: 2.0,    // 前 2s 锁定速度
-  slideReleaseLock: 2.0, // 锁定段 2s 内松键不取消（与 slideHoldTime 对齐）
-  slideExitSpeed: 0.94,
-  crouchSpeedScale: 0.8, // 下蹲移速 = 正常行走的 80%
+  // Apex 原版滑铲速度曲线（er-apex-move / r5apex 换算 ×0.0254×1.4233）：
+  // 起滑瞬间爆发（冲刺 9.4 → ~14.2 m/s，不削减钩锁等更高初速），随后立即进入
+  // 线性减速 + 指数衰减（约 0.95s 降至冲刺速、~2.0s 自然滑停），松蹲/后拉立刻急刹，
+  // 0.2~0.5s 内按空格可无缝衔接满速 Apex Slide-Jump。
+  slideHoldSpeed: 14.2,      // 兼容参考显示：满冲刺起滑峰值速度
+  slideBoostAdd: 4.8,        // 起滑瞬时爆发增量（≈133 u/s）
+  slideBoostCap: 14.4,       // 平地冲刺起滑的爆发上限（若入滑初速更高如钩锁落地则完整保留）
+  slideBoostCooldown: 1.5,   // Apex 滑铲爆发冷却（秒）：1.5s 内连续蹲不重复给爆发加速
+  slideMinSpeedRatio: 0.75,  // 起滑门槛：速度必须 > sprintSpeed × 0.75（7.05 m/s ≈ 195 u/s）
+  slideDecel: 3.55,          // 正常按住蹲滑行线性减速度（平地 ~1.1s 降至冲刺速，~2.3s 自然滑停）
+  slideStopDecel: 11.57,     // 松蹲或按 S 后拉时的快速刹停减速度（320 u/s²）
+  slideDecay: 0.88,          // Apex 指数衰减基底 slide_velocity_decay^((1 - 0.75*boost)*dt)
+  slideSteer: 3.62,          // 滑铲横向微调加速度（100 u/s²）
+  slideStopSpeed: 4.8,       // 低于此速度自然退出滑铲（≈133 u/s，贴近蹲走速）
+  slideDuration: 4.0,        // 长坡/极端情况下的安全上限（平地约 2.0s 自然降到 stopSpeed 退出）
+  slideCooldown: 0.25,       // 重入滑铲的极短间隔（爆发受 slideBoostCooldown 1.5s 约束）
+  slideExitSpeed: 0.96,      // 自然起身保留动量
+  slideJumpGrace: 0.14,      // 松蹲后 0.14s 内按跳无缝保留滑铲速度（防早松蹲掉速）
+  crouchSpeedScale: 0.8,     // 下蹲移速 = 正常行走的 80%
 
   wallMaxDist: 0.62,
   wallMinSpeed: 3.0,
@@ -72,11 +79,16 @@ export const MOVE = {
   camRollWall: 5.5,       // 斜墙跑墙镜头 roll 降低，避免像被往一侧拽
   camRollSlide: 4.0,
   camRollStrafe: 1.6,
-  // Apex 式 tap-strafe：空中把速度方向折向输入，保留速度大小
+  // Apex 原版 TS（Tap-Strafe / Lurch）：跳后 0.5s 窗口内滚轮 W / 点按方向 / 甩视角严格不掉速转向
+  lurchWindow: 0.50,         // Apex 跳后 Lurch 生效窗口（秒）
+  lurchMaxTurnPerTick: 0.44, // 单格滚轮 / 单次点按最大偏转（≈25°）
+  lurchTickStrength: 0.68,   // 单格滚轮转向权重（连滚 6~12 格平滑完成 90°~180° 转向不掉速）
+  tsAirSweepFollow: 0.92,    // Lurch 窗口内按 A/D/W 甩视角同步跟转比例（不掉速）
+  tsAirStrafeFollow: 0.52,   // 窗口外空中旋转跳跟转比例（不掉速）
   tsMaxTurn: 1.45,
   tsStrength: 0.85,
   tsCooldown: 0.13,
-  tsMinSpeed: 4.0,
+  tsMinSpeed: 3.5,
   // 旋转跳加速：每次转向同时乘一点速度，配合冷却可累积，封顶 tsMaxSpeed。
   tsSpeedGain: 1.03,     // 每次生效 +3%（0.13s 一次 ≈ 每秒 7.7 次 ≈ ×1.25/s）
   tsMaxSpeed: 16.0,      // 旋转跳能达到的速度上限
@@ -89,8 +101,9 @@ export const WEAPONS = {
     id: 'ar',
     recoilPattern: 'r99',
     name: 'R-99 // CUTTING EDGE',
-    kind: 'rifle',
-    rpm: 900,
+    kind: 'smg',
+    category: 'SMG',
+    rpm: 1080,
     mag: 30,
     reserve: 240,
     damage: 13,
@@ -116,8 +129,8 @@ export const WEAPONS = {
     adsRecoilScale: 0.42,
     adsFov: 78,   // 1x HCOG：几乎不放大
     adsMove: 0.9, // 开镜移速 = 腰射的 0.9 倍
-    bulletSpeed: 400,
-    bulletGravity: 7.0,
+    bulletSpeed: 533,        // Apex R-99: 21,000 HU/s (×0.0254)
+    bulletGravity: 19.05,    // Apex g0=750 HU/s² (scale 1.0)
     reloadTime: 2.1,
     reloadEmptyTime: 2.4,
     adsTime: 0.115,          // 开镜再快一档
@@ -130,9 +143,17 @@ export const WEAPONS = {
     recoilPattern: 'nemesis',
     name: 'NEMESIS // MEGAFLAIR',
     kind: 'burst',
-    rpm: 720,
+    category: 'AR',
+    rpm: 1080,               // Apex 复仇女神官方组内射速 1080 RPM（18 发/秒，每发 0.0556s）
     burst: 4,
-    burstDelay: 0.075,
+    burstDelay: 1 / 18,      // 官方恒定组内间隔 ~0.0556s（1080 RPM）
+    burstDelayMax: 1 / 18,   // 官方只缩减组间停顿，组内射速恒定 1080 RPM
+    burstCooldown: 0.21,     // 官方 0 能量组间延迟 0.21s（综合 ~637 RPM）
+    burstCooldownMin: 0.18,  // 官方满能量组间延迟 0.18s（综合 ~692 RPM）
+    chargePerBurst: 1 / 6,   // 每次开火增长 1/6（6 轮拉满）
+    upgradedChargePerBurst: 0.5, // 累计 600 伤害后每次开火增长 1/2
+    chargeHoldTime: 5.0,     // 官方停火保持 5s 后开始衰退
+    chargeDecayTime: 6.67,   // 官方 15%/s 平滑衰退归零（~6.67s）
     mag: 32,
     reserve: 224,
     damage: 18,
@@ -157,8 +178,8 @@ export const WEAPONS = {
     adsRecoilScale: 0.5,
     adsFov: 44,   // 2x HCOG Bruiser：88→44，实打实两倍
     adsMove: 0.7,
-    bulletSpeed: 600,
-    bulletGravity: 4.0,
+    bulletSpeed: 787,        // Apex Nemesis: 31,000 HU/s (×0.0254)
+    bulletGravity: 13.3,     // Apex 能量弹低重力 (scale 0.70)
     reloadTime: 2.1,
     reloadEmptyTime: 2.4,
     adsTime: 0.14,
@@ -191,6 +212,8 @@ export const WEAPONS = {
     adsSpread: 3.7333,       // 开镜起手 = 腰射散布（收束的最大范围）
     adsMinSpread: 1.05,      // 收束完成后的最小扩散（直径翻倍）
     adsConvergeTime: 1.1,    // 开镜后 1.1s 收束到最小
+    chokeHoldTime: 1.0,      // 松开开镜后保持收束 1.0s（短时间可接续蓄力或快速腰射）
+    chokeDecayTime: 0.45,    // 保持期结束后 0.45s 平滑散开
     moveSpreadAdd: 0,        // 移动不再扩大腰射散布
     slideSpreadAdd: 0,       // 滑铲同样不扩大
     airSpreadAdd: 0,         // 跳跃/空中也不扩大
@@ -204,8 +227,8 @@ export const WEAPONS = {
     adsRecoilScale: 0.72,
     adsFov: 78,              // R99 同款 HCOG 1x
     adsMove: 0.8,
-    bulletSpeed: 350,
-    bulletGravity: 9.0,
+    bulletSpeed: 406,        // Apex Peacekeeper: 16,000 HU/s (×0.0254)
+    bulletGravity: 19.05,    // Apex g0=750 HU/s² (scale 1.0)
     reloadTime: 2.16,
     reloadEmptyTime: 2.34,
     adsTime: 0.18,
@@ -244,8 +267,8 @@ export const WEAPONS = {
     adsRecoilScale: 0.85,
     adsFov: 24,              // 约 3.7× 纵向放大，接近 CS 的第一段镜
     adsMove: 0.6,
-    bulletSpeed: 500,
-    bulletGravity: 5.0,
+    bulletSpeed: 749,        // Apex Kraber: 29,500 HU/s (×0.0254)
+    bulletGravity: 26.67,    // Apex Kraber gravity_scale 1.4 (750×1.4×0.0254)
     adsFov2: 10,             // LShift 切第二段镜
     adsTime: 0.18,
     adsSensScale: 0.5,       // 开镜后灵敏度减半
@@ -261,8 +284,8 @@ export const WEAPONS = {
     id: 'laser',
     name: 'CHARGERIFLE // MAGIC GOTH',
     kind: 'laser',
-    mag: 6,
-    reserve: 30,
+    mag: 8,
+    reserve: 40,
     ammoType: 'Sniper Ammo',
     // 持续照射：蓄力 1.5s 内打满 10 跳（0.15s 一跳）
     hitInterval: 0.09,
@@ -305,6 +328,95 @@ export const WEAPONS = {
     muzzleFlash: 0x9be8ff,
     tracerColor: 0x66e6ff,
     audio: { punch: 220, crack: 3200, body: 0.22, tail: 0.18 },
+  },
+  prowler: {
+    id: 'prowler',
+    recoilPattern: 'prowler',
+    name: 'PROWLER // SCAVENGER',
+    kind: 'burst',
+    category: 'SMG',
+    rpm: 1260,
+    autoRpm: 800,            // 600 伤害解锁全自动模式射速（Apex Selectfire 原生 ~800 RPM）
+    burst: 5,                // 猎兽五连发冲锋枪（组内 ~1260 RPM）
+    burstDelay: 0.048,
+    burstCooldown: 0.24,     // 组间间隔
+    mag: 35,
+    reserve: 245,
+    damage: 18,
+    damageHead: 22,
+    damageBody: 18,
+    damageLeg: 15,
+    headBodyRange: 30,
+    falloffStart: 22,
+    falloffEnd: 55,
+    falloffMin: 0.62,
+    headMul: 1.5,
+    hipSpread: 1.6,          // 猎兽标志性紧致腰射
+    adsSpread: 0,
+    moveSpreadAdd: 2.1,
+    airSpreadAdd: 3.6,
+    spreadPerShot: 0.26,
+    spreadMax: 5.8,
+    spreadRecover: 8.5,
+    recoilVert: 0.9,
+    recoilHoriz: 0.55,
+    recoilKick: 1.15,
+    recoilRecover: 13.0,
+    adsRecoilScale: 0.48,
+    adsFov: 78,              // 与 R-99 同款 1x HCOG 红点
+    adsMove: 0.9,
+    bulletSpeed: 457,        // Apex Prowler: 18,000 HU/s (×0.0254)
+    bulletGravity: 19.05,    // Apex g0=750 HU/s² (scale 1.0)
+    reloadTime: 2.0,
+    reloadEmptyTime: 2.6,
+    adsTime: 0.115,
+    muzzleFlash: 0xffcc66,
+    tracerColor: 0xffd978,
+    audio: { punch: 235, crack: 2200, body: 0.48, tail: 0.30 },
+  },
+  havoc: {
+    id: 'havoc',
+    recoilPattern: 'havoc',
+    name: 'HAVOC // RA GOLD',
+    kind: 'rifle',
+    category: 'AR',
+    rpm: 672,                // Apex 哈沃克原生 672 RPM
+    spinupTime: 0.42,        // 蓄力预热 0.42s 后全自动倾泻
+    spinupHold: 0.35,        // 松开扳机保持当前蓄力 0.35s（短时间可无缝接上蓄力）
+    spinupDecay: 0.65,       // 保持期结束后 0.65s 平滑退回
+    mag: 32,
+    reserve: 256,
+    damage: 20,
+    damageHead: 26,
+    damageBody: 20,
+    damageLeg: 16,
+    headBodyRange: 50,
+    falloffStart: 35,
+    falloffEnd: 80,
+    falloffMin: 0.68,
+    headMul: 1.3,
+    hipSpread: 3.2,
+    adsSpread: 0,
+    moveSpreadAdd: 2.8,
+    airSpreadAdd: 4.4,
+    spreadPerShot: 0.30,
+    spreadMax: 6.8,
+    spreadRecover: 8.0,
+    recoilVert: 1.25,
+    recoilHoriz: 0.95,
+    recoilKick: 1.4,
+    recoilRecover: 10.5,
+    adsRecoilScale: 0.45,
+    adsFov: 44,              // 与 Nemesis 同款 2x HCOG Bruiser 二倍镜
+    adsMove: 0.7,
+    bulletSpeed: 775,        // Apex HAVOC: 30,500 HU/s (×0.0254)
+    bulletGravity: 12.4,     // Apex 能量弹低重力 (scale 0.65)
+    reloadTime: 2.1,
+    reloadEmptyTime: 2.4,
+    adsTime: 0.14,
+    muzzleFlash: 0x66e8ff,
+    tracerColor: 0x7ef0ff,
+    audio: { punch: 215, crack: 3100, body: 0.36, tail: 0.28 },
   },
 };
 

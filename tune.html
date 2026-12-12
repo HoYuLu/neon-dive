@@ -1,176 +1,608 @@
 <!doctype html>
-<html lang="zh"><head><meta charset="utf-8"><title>NEON//DIVE 构图调参</title>
+<html lang="zh"><head><meta charset="utf-8"><title>NEON//DIVE 武器实时调参台</title>
 <style>
-body{margin:0;background:#0b1016;color:#cfe6ff;font:12px/1.5 ui-monospace,monospace}
+*{box-sizing:border-box}
+body{margin:0;background:#090e14;color:#d6e9ff;font:12px/1.45 ui-monospace,Consolas,monospace;overflow:hidden}
 #wrap{display:flex;height:100vh}
-#view{flex:1;position:relative;border-right:1px solid #1d3448}
-iframe{border:0;width:100%;height:100%}
-#panel{width:400px;padding:12px;overflow:auto}
-h3{margin:12px 0 6px;font-size:11px;letter-spacing:2px}
-.ads h3{color:#54d9ff}.hip h3{color:#ffb74d}
-label{display:flex;align-items:center;gap:6px;margin:3px 0}
-label span{width:52px;color:#8fb4cf}
-input[type=range]{flex:1;min-width:0}
-input[type=number]{width:72px;background:#08131b;color:#ffd97a;border:1px solid #1d3448;padding:2px 4px;font:11px monospace}
-button{margin:10px 0;width:100%;padding:8px;background:#12354a;color:#9fe4ff;border:1px solid #2a6c8f;cursor:pointer}
-#out{width:100%;height:150px;background:#08131b;color:#8fe;border:1px solid #1d3448;font:11px monospace}
+#view{flex:1;position:relative;border-right:1px solid #1d3448;background:#05080d}
+iframe{border:0;width:100%;height:100%;display:block}
+#status{position:absolute;top:10px;left:10px;padding:4px 10px;background:rgba(8,18,28,.85);border:1px solid #265474;color:#8ae6ff;font-size:11px;pointer-events:none;border-radius:3px}
+#panel{width:430px;display:flex;flex-direction:column;height:100vh;background:#0b1118}
+.sec{padding:10px 12px;border-bottom:1px solid #172b3d}
+.wpn-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:5px}
+.wpn-btn{padding:6px 4px;background:#102230;color:#9cc4df;border:1px solid #1f415a;cursor:pointer;font:11px inherit;border-radius:3px;transition:.12s}
+.wpn-btn:hover{border-color:#44a6d8;color:#e6f7ff}
+.wpn-btn.on{background:#123c4e;border-color:#53dcff;color:#fff;font-weight:700}
+.wpn-btn.new{border-color:#3a7a5c;color:#9df2c0}
+.wpn-btn.new.on{background:#124433;border-color:#52f2a6;color:#fff}
+.optic-bar{display:flex;align-items:center;gap:5px;margin-top:8px}
+.optic-bar .olbl{font-size:11px;color:#7fb2d1;white-space:nowrap;margin-right:2px}
+.optic-btn{flex:1;padding:5px 4px;background:#0e1f2d;color:#8fc3df;border:1px solid #21455f;cursor:pointer;font:11px inherit;border-radius:3px;transition:.12s}
+.optic-btn:hover{border-color:#4fc4f0;color:#e8faff}
+.optic-btn.on{background:#154760;border-color:#5fe3ff;color:#fff;font-weight:700;box-shadow:0 0 8px rgba(85,220,255,.28)}
+.optic-btn.tuned::after{content:'*';color:#6effb8;margin-left:2px}
+.bar{display:flex;gap:6px;margin-top:8px;flex-wrap:wrap}
+.bar button{flex:1;min-width:80px;padding:6px 8px;background:#122b3d;color:#a8e5ff;border:1px solid #285c7d;cursor:pointer;font:11px inherit;border-radius:3px}
+.bar button:hover{background:#183a52}
+.bar button.ads-on{background:#0f4562;border-color:#55dcff;color:#fff}
+.bar button.hip-on{background:#473114;border-color:#ffb74d;color:#ffe2b3}
+.bar button.fire-btn{background:#4a1920;border-color:#e05264;color:#ffd0d6}
+.bar button.fire-btn:active,.bar button.fire-btn.firing{background:#82202d;color:#fff}
+.tabs{display:flex;border-bottom:1px solid #172b3d;background:#080d12}
+.tab{flex:1;padding:8px;text-align:center;cursor:pointer;color:#7da2bc;border-bottom:2px solid transparent;user-select:none}
+.tab.on{color:#66e2ff;border-bottom-color:#54d9ff;background:#0d1721;font-weight:700}
+#scroll{flex:1;overflow-y:auto;padding:10px 12px}
+h3{margin:10px 0 6px;font-size:11px;letter-spacing:1.5px;text-transform:uppercase;display:flex;justify-content:space-between;align-items:center}
+h3:first-child{margin-top:2px}
+.ads h3{color:#54d9ff}.hip h3{color:#ffb74d}.stat h3{color:#7cf2a6}
+label{display:flex;align-items:center;gap:6px;margin:4px 0}
+label span{width:96px;color:#95b8d1;font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+input[type=range]{flex:1;min-width:0;accent-color:#49d2ff}
+input[type=number]{width:74px;background:#071119;color:#ffd97a;border:1px solid #1d3448;padding:2px 4px;font:11px inherit;border-radius:2px}
+.foot{padding:10px 12px;border-top:1px solid #172b3d;background:#080e14}
+.foot-btns{display:flex;gap:6px;margin-bottom:6px}
+.foot-btns button{flex:1;padding:7px 6px;background:#12354a;color:#9fe4ff;border:1px solid #2a6c8f;cursor:pointer;font:11px inherit;border-radius:3px}
+.foot-btns button:hover{background:#184764}
+.foot-btns button.primary{background:#134a36;border-color:#2ea877;color:#b8ffde;font-weight:700}
+.foot-btns button.warn{background:#3a2020;border-color:#8a3b3b;color:#ffbdbd;flex:0 0 auto;padding:7px 10px}
+#out{width:100%;height:118px;background:#060c12;color:#8ff5d4;border:1px solid #1d3448;font:11px/1.35 inherit;resize:none;padding:6px;border-radius:3px}
+.hint{font-size:10px;color:#6c8ca3;margin-top:4px}
+.hidden{display:none}
 </style></head><body>
 <div id="wrap">
-  <div id="view"><iframe id="f" src="/?shot=1&noauto=1"></iframe></div>
+  <div id="view">
+    <iframe id="f"></iframe>
+    <div id="status">正在加载模型...</div>
+  </div>
   <div id="panel">
-    <button id="wpn" style="background:#123a2a;border-color:#2a8f5a;color:#8fe4a8">当前武器：R-99　→　点击切到复仇女神</button>
-    <button id="toggle">当前预览：腰射 HIP　→　点击切到开镜</button>
-    <div class="ads" id="adsGroup">
-      <h3 id="adsTitle">ADS 开镜</h3>
-      <div id="adsRows"></div>
+    <div class="sec">
+      <div class="wpn-grid" id="wpnGrid"></div>
+      <div class="optic-bar hidden" id="opticBar">
+        <span class="olbl">瞄具</span>
+        <div id="opticBtns" style="display:flex;gap:5px;flex:1"></div>
+      </div>
+      <div class="bar">
+        <button id="toggle" class="hip-on">当前：腰射 HIP</button>
+        <button id="fireBtn" class="fire-btn">按住试射</button>
+        <button id="reloadBtn">换弹</button>
+        <button id="aimBtn">复位准心</button>
+        <button id="tierBtn" class="hidden">进化：0杀</button>
+        <button id="sndBtn">声音：关</button>
+      </div>
     </div>
-    <div class="hip" id="hipGroup">
-      <h3 id="hipTitle">HIP 腰射</h3>
-      <div id="hipRows"></div>
+    <div class="tabs">
+      <div class="tab on" data-tab="pose">构图姿态 (POSE)</div>
+      <div class="tab" data-tab="stats">武器数值 (STATS)</div>
     </div>
-    <button id="copy">复制参数</button>
-    <button id="sync">同步当前武器参数</button>
-    <textarea id="out" readonly></textarea>
+    <div id="scroll">
+      <div id="panePose">
+        <div class="ads">
+          <h3><span id="adsTitle">ADS 开镜姿态</span><small id="adsOpticTag" style="color:#8ae6ff;font-weight:400"></small></h3>
+          <div id="adsRows"></div>
+        </div>
+        <div class="hip">
+          <h3>HIP 腰射姿态</h3>
+          <div id="hipRows"></div>
+        </div>
+      </div>
+      <div id="paneStats" class="stat hidden">
+        <h3>伤害与弹容</h3>
+        <div id="statDmg"></div>
+        <h3>射速 / 连发 / 蓄力</h3>
+        <div id="statFire"></div>
+        <h3>开镜 / 换弹 / 散布 / 后座</h3>
+        <div id="statCtrl"></div>
+      </div>
+    </div>
+    <div class="foot">
+      <div class="foot-btns">
+        <button id="copyOne" class="primary">复制当前武器参数</button>
+        <button id="copyAll">复制全部已调武器</button>
+        <button id="resetOne" class="warn">重置</button>
+      </div>
+      <textarea id="out" readonly placeholder="调好后点「复制当前武器参数」，直接发给我即可写入正式版..."></textarea>
+      <div class="hint">所有滑块实时生效（开镜/腰射姿态、伤害、弹容、射速、蓄力、开镜FOV）；按住「按住试射」可测试连发/蓄力/弹道。</div>
+    </div>
   </div>
 </div>
 <script>
-const f = document.getElementById('f');
-const DEF = {
-  ads: { x: 0, y: -0.43, z: -0.70, sc: 1.45, rx: -84, ry: -180, rz: 0 },
-  hip: { x: 0.16, y: -0.23, z: -0.52, sc: 0.62, rx: 9, ry: 189, rz: 19 },
+const WPN_LIST = [
+  { id: 'prowler', label: 'Prowler ★', isNew: true },
+  { id: 'havoc',   label: 'Havoc ★',   isNew: true },
+  { id: 'ar',      label: 'R-99' },
+  { id: 'smg',     label: '复仇女神' },
+  { id: 'shotgun', label: '和平捍卫者' },
+  { id: 'sniper',  label: '克雷贝尔' },
+  { id: 'laser',   label: '充能步枪' },
+  { id: 'knife',   label: '传家宝' },
+  { id: 'knife2',  label: '金属球棒' },
+];
+const WPN_OPTICS = {
+  ar:      ['iron', '1x', '2x'],
+  prowler: ['iron', '1x', '2x'],
+  smg:     ['1x', '2x', '3x'],
+  havoc:   ['1x', '2x', '3x'],
 };
-const SPEC = {
-  x:  [-1.5, 1.5, 0.001], y: [-1.5, 1.0, 0.001], z: [-1.5, 0.2, 0.001],
-  sc: [0.2, 4, 0.01],
-  rx: [-360, 360, 0.1], ry: [-360, 360, 0.1], rz: [-360, 360, 0.1],
+const DEF_OPTIC = { ar: '1x', prowler: '1x', smg: '2x', havoc: '2x' };
+const OPTIC_LABEL = { iron: '机瞄', '1x': '1× 镜', '2x': '2× 镜', '3x': '3× 镜' };
+const POSE_SPEC = {
+  x:  [-1.5, 1.5, 0.001, '左右 X'],
+  y:  [-1.5, 1.0, 0.001, '上下 Y'],
+  z:  [-1.5, 0.4, 0.001, '前后 Z'],
+  sc: [0.2,  4.0, 0.01,  '缩放 Scale'],
+  rx: [-360, 360, 0.1,   '俯仰 RX°'],
+  ry: [-360, 360, 0.1,   '偏航 RY°'],
+  rz: [-360, 360, 0.1,   '滚转 RZ°'],
 };
-const keys = Object.keys(SPEC);
-function build(group) {
-  const box = document.getElementById(group + 'Rows');
-  keys.forEach(k => {
-    const [lo, hi, st] = SPEC[k];
-    const lab = document.createElement('label');
-    lab.innerHTML = `<span>${k}</span>
-      <input id="${group}_${k}" type="range" min="${lo}" max="${hi}" step="${st}" value="${DEF[group][k]}">
-      <input id="${group}_${k}_n" type="number" min="${lo}" max="${hi}" step="${st}" value="${DEF[group][k]}">`;
-    box.appendChild(lab);
-    const r = lab.querySelector(`input[type=range]`);
-    const n = lab.querySelector(`input[type=number]`);
-    r.addEventListener('input', () => { n.value = r.value; push(); });
-    n.addEventListener('input', () => { const v = parseFloat(n.value); if (Number.isFinite(v)) { r.value = v; push(); } });
-    n.addEventListener('focus', () => n.select());
-    n.addEventListener('change', () => { n.value = r.value; push(); });
-  });
-}
-build('ads'); build('hip');
+const STAT_GROUPS = {
+  statDmg: [
+    ['damageBody', '躯干伤害', 1, 250, 1],
+    ['damageHead', '爆头伤害', 1, 400, 1],
+    ['damageLeg',  '腿部伤害', 1, 200, 1],
+    ['mag',        '弹匣容量', 1, 100, 1],
+  ],
+  statFire: [
+    ['rpm',           '射速 RPM',     30, 1500, 1],
+    ['burst',         '连发发数',      0,    8, 1],
+    ['burstDelay',    '连发组内间隔s', 0.01, 0.25, 0.002],
+    ['burstCooldown', '连发组间冷却s', 0.05, 0.80, 0.01],
+    ['spinupTime',    '蓄力预热时间s', 0.0,  1.20, 0.01],
+    ['spinupDecay',   '松手衰减时间s', 0.05, 1.00, 0.01],
+  ],
+  statCtrl: [
+    ['adsZoom',         '开镜倍率 ×',  1.0,  6.0, 0.05],
+    ['adsFov',          '开镜 FOV',     10, 95, 0.5],
+    ['adsTime',         '开镜耗时 s', 0.04, 0.50, 0.005],
+    ['adsMove',         '开镜移速比',  0.2,  1.0, 0.02],
+    ['reloadTime',      '战术换弹 s',  0.5,  5.0, 0.05],
+    ['reloadEmptyTime', '空仓换弹 s',  0.5,  5.5, 0.05],
+    ['hipSpread',       '腰射散布°',   0.0, 12.0, 0.05],
+    ['adsSpread',       '开镜散布°',   0.0,  6.0, 0.05],
+    ['recoilKick',      '枪口上跳感',  0.0,  4.0, 0.05],
+  ],
+};
+const ALL_STAT_KEYS = Object.values(STAT_GROUPS).flat().map((s) => s[0]);
 
-function read(group) {
-  const o = {};
-  keys.forEach(k => { o[k] = parseFloat(document.getElementById(`${group}_${k}`).value); });
-  return o;
+const f = document.getElementById('f');
+const statusEl = document.getElementById('status');
+const outEl = document.getElementById('out');
+const urlW = new URLSearchParams(location.search).get('w');
+let currentId = WPN_LIST.some((w) => w.id === urlW) ? urlW : 'prowler';
+let currentOptic = DEF_OPTIC[currentId] || null;
+let adsOn = false;
+let soundOn = false;
+let ready = false;
+const origPose = {};
+const origStats = {};
+const tunedSet = new Set();
+const tunedOptics = {}; // id -> Set(opticId)
+
+function tupleToObj(arr) {
+  return { sc: arr[0], x: arr[1][0], y: arr[1][1], z: arr[1][2], rx: arr[2][0], ry: arr[2][1], rz: arr[2][2] };
 }
-function setVal(group, key, v) {
-  const r = document.getElementById(`${group}_${key}`);
-  const n = document.getElementById(`${group}_${key}_n`);
-  if (!r) return;
-  r.value = v;
-  if (n && document.activeElement !== n) n.value = v;
+function clonePose(p, id) {
+  const res = {
+    ads: tupleToObj(p.ads),
+    hip: tupleToObj(p.hip),
+    adsByOptic: {},
+  };
+  const opts = WPN_OPTICS[id];
+  if (opts) {
+    for (const oid of opts) {
+      const src = (p.adsByOptic && p.adsByOptic[oid]) || p.ads;
+      res.adsByOptic[oid] = tupleToObj(src);
+    }
+  }
+  return res;
 }
-function syncFromGame() {
-  const d = f.contentWindow.__demo;
-  if (!d || !d.POSE || !d.weapons) return;
-  const p = d.POSE[d.weapons.current] || d.POSE.ar;
-  if (!p) return;
-  const [hs, hp, hr] = p.hip;
-  setVal('hip','x',hp[0]); setVal('hip','y',hp[1]); setVal('hip','z',hp[2]);
-  setVal('hip','sc',hs); setVal('hip','rx',hr[0]); setVal('hip','ry',hr[1]); setVal('hip','rz',hr[2]);
-  const [as, ap, ar] = p.ads;
-  setVal('ads','x',ap[0]); setVal('ads','y',ap[1]); setVal('ads','z',ap[2]);
-  setVal('ads','sc',as); setVal('ads','rx',ar[0]); setVal('ads','ry',ar[1]); setVal('ads','rz',ar[2]);
+const draftPose = {};
+
+function makeRow(container, id, label, lo, hi, st, onChange) {
+  const lab = document.createElement('label');
+  lab.dataset.field = id;
+  lab.innerHTML = `<span title="${label}">${label}</span>
+    <input id="${id}" type="range" min="${lo}" max="${hi}" step="${st}">
+    <input id="${id}_n" type="number" min="${lo}" max="${hi}" step="${st}">`;
+  container.appendChild(lab);
+  const r = lab.querySelector('input[type=range]');
+  const n = lab.querySelector('input[type=number]');
+  r.addEventListener('input', () => { n.value = r.value; onChange(parseFloat(r.value)); });
+  n.addEventListener('input', () => {
+    const v = parseFloat(n.value);
+    if (Number.isFinite(v)) { r.value = v; onChange(v); }
+  });
+  n.addEventListener('focus', () => n.select());
+  n.addEventListener('change', () => { n.value = r.value; onChange(parseFloat(r.value)); });
+  return { lab, r, n };
 }
-function push() {
-  const d = f.contentWindow.__demo;
+
+const poseCtrl = { ads: {}, hip: {} };
+for (const grp of ['ads', 'hip']) {
+  const box = document.getElementById(grp + 'Rows');
+  for (const [k, [lo, hi, st, title]] of Object.entries(POSE_SPEC)) {
+    poseCtrl[grp][k] = makeRow(box, `${grp}_${k}`, title, lo, hi, st, () => {
+      applyPoseFromUI();
+      tunedSet.add(currentId);
+      if (grp === 'ads' && currentOptic) {
+        if (!tunedOptics[currentId]) tunedOptics[currentId] = new Set();
+        tunedOptics[currentId].add(currentOptic);
+        renderOpticButtons();
+      }
+      renderExport(currentId);
+    });
+  }
+}
+
+const statCtrl = {};
+for (const [boxId, list] of Object.entries(STAT_GROUPS)) {
+  const box = document.getElementById(boxId);
+  for (const [k, title, lo, hi, st] of list) {
+    statCtrl[k] = makeRow(box, `st_${k}`, title, lo, hi, st, (val) => {
+      applyStatToGame(k, val);
+      tunedSet.add(currentId);
+      renderExport(currentId);
+    });
+  }
+}
+
+function setCtrlVal(ctrl, v) {
+  if (!ctrl || !Number.isFinite(v)) return;
+  ctrl.r.value = v;
+  if (document.activeElement !== ctrl.n) ctrl.n.value = v;
+}
+
+function readPoseUI() {
+  const out = { ads: {}, hip: {} };
+  for (const grp of ['ads', 'hip']) {
+    for (const k of Object.keys(POSE_SPEC)) out[grp][k] = parseFloat(poseCtrl[grp][k].r.value);
+  }
+  return out;
+}
+
+function demo() { return f.contentWindow && f.contentWindow.__demo; }
+
+function snapshotOriginal(id) {
+  const d = demo();
+  if (!d) return;
+  if (!origPose[id] && d.POSE[id]) origPose[id] = clonePose(d.POSE[id], id);
+  if (!origStats[id] && d.WEAPONS[id]) {
+    const o = {};
+    for (const k of ALL_STAT_KEYS) if (d.WEAPONS[id][k] != null) o[k] = d.WEAPONS[id][k];
+    origStats[id] = o;
+  }
+}
+
+function ensureDraft(id) {
+  const d = demo();
+  if (!draftPose[id] && d && d.POSE[id]) draftPose[id] = clonePose(d.POSE[id], id);
+  return draftPose[id] || null;
+}
+
+function applyPoseFromUI() {
+  const d = demo();
   const w = d && d.weapons;
   if (!w) return;
-  // 切枪后先把滑杆同步成该枪自己的 POSE，避免把上一把枪的参数套到新枪上
-  if (lastCurrent !== w.current) {
-    lastCurrent = w.current;
-    syncFromGame();
+  const p = readPoseUI();
+  const dr = ensureDraft(currentId) || { ads: p.ads, hip: p.hip, adsByOptic: {} };
+  dr.hip = p.hip;
+  if (currentOptic && WPN_OPTICS[currentId]) {
+    dr.adsByOptic[currentOptic] = p.ads;
+    if (currentOptic === DEF_OPTIC[currentId]) dr.ads = p.ads;
+  } else {
+    dr.ads = p.ads;
+  }
+  draftPose[currentId] = dr;
+  const D = Math.PI / 180;
+  w._tune = { pos: [p.ads.x, p.ads.y, p.ads.z], scale: p.ads.sc, rot: [p.ads.rx * D, p.ads.ry * D, p.ads.rz * D] };
+  w._tuneHip = { pos: [p.hip.x, p.hip.y, p.hip.z], scale: p.hip.sc, rot: [p.hip.rx * D, p.hip.ry * D, p.hip.rz * D] };
+}
+
+function applyStatToGame(k, val) {
+  const d = demo();
+  const def = d && d.WEAPONS && d.WEAPONS[currentId];
+  if (!def) return;
+  def[k] = val;
+  if (k === 'damageBody') def.damage = val;
+  if (d.weapons && d.weapons.effectiveWeapons && d.weapons.effectiveWeapons[currentId]) {
+    const eff = d.weapons.effectiveWeapons[currentId];
+    eff[k] = val;
+    if (k === 'damageBody') eff.damage = val;
+    if (k === 'adsFov') eff.adsZoom = null;
+  }
+  if (d.weapons && d.weapons.current === currentId && d.weapons.def) {
+    d.weapons.def[k] = val;
+    if (k === 'damageBody') d.weapons.def.damage = val;
+    if (k === 'adsFov') d.weapons.def.adsZoom = null;
+    if (k === 'mag') {
+      d.weapons.mag = Math.round(val);
+      d.hud.setAmmo(d.weapons.mag, d.weapons.reserve);
+    }
+  }
+}
+
+function renderOpticButtons() {
+  const bar = document.getElementById('opticBar');
+  const box = document.getElementById('opticBtns');
+  const tag = document.getElementById('adsOpticTag');
+  const opts = WPN_OPTICS[currentId];
+  if (!opts) {
+    bar.classList.add('hidden');
+    if (tag) tag.textContent = '';
     return;
   }
-  const a = read('ads'), h = read('hip');
-  w._tune = {
-    pos: [a.x, a.y, a.z], scale: a.sc,
-    rot: [a.rx * Math.PI / 180, a.ry * Math.PI / 180, a.rz * Math.PI / 180],
-  };
-  w._tuneHip = {
-    pos: [h.x, h.y, h.z], scale: h.sc,
-    rot: [h.rx * Math.PI / 180, h.ry * Math.PI / 180, h.rz * Math.PI / 180],
-  };
+  bar.classList.remove('hidden');
+  if (!opts.includes(currentOptic)) currentOptic = DEF_OPTIC[currentId] || opts[0];
+  if (tag) tag.textContent = `当前镜：${OPTIC_LABEL[currentOptic] || currentOptic}`;
+  const tSet = tunedOptics[currentId];
+  box.innerHTML = '';
+  for (const oid of opts) {
+    const b = document.createElement('button');
+    b.className = 'optic-btn' + (oid === currentOptic ? ' on' : '') + (tSet && tSet.has(oid) ? ' tuned' : '');
+    b.textContent = OPTIC_LABEL[oid] || oid;
+    b.onclick = () => selectOptic(oid);
+    box.appendChild(b);
+  }
 }
-let lastCurrent = null;
-let adsOn = false;
-// 不等固定时长：素材（GLB 枪模）要几秒才解包完，之前 2.6s 就同步，
-// 那时 __demo.POSE 还是程序化占位枪的值，滑块全是默认值。
-// 这里轮询到模型真的解包（weapons.models[current].userData.isUnpacked）再同步。
-(function waitReady(tries = 0) {
-  const d = f.contentWindow.__demo;
-  const w = d && d.weapons;
-  const m = w && w.currentModel;
-  const ready = !!(m && m.userData && m.userData.isUnpacked);
-  if (ready) { syncFromGame(); return; }
-  if (tries > 120) { syncFromGame(); return; }   // 约 12 秒放弃，退回旧行为
-  setTimeout(() => waitReady(tries + 1), 100);
-})();
-const WPN = [
-  { id: 'ar', label: 'R-99' },
-  { id: 'smg', label: '复仇女神' },
-  { id: 'shotgun', label: 'PEACEKEEPER' },
-  { id: 'sniper', label: 'KRABER' },
-  { id: 'laser', label: 'CHARGERIFLE' },
-  { id: 'knife', label: '传家宝' },
-];
-let wi = 0;
-let wpn = WPN[wi].id;
-const wBtn = document.getElementById('wpn');
-wBtn.onclick = () => {
-  wi = (wi + 1) % WPN.length;
-  wpn = WPN[wi].id;
-  const next = WPN[(wi + 1) % WPN.length].label;
-  wBtn.textContent = `当前武器：${WPN[wi].label}　→　点击切${next}`;
-  f.src = `/?shot=1&noauto=1&w=${wpn}${adsOn ? '&ads=1' : ''}`;
-};
+
+function selectOptic(oid) {
+  const opts = WPN_OPTICS[currentId];
+  if (!opts || !opts.includes(oid)) return;
+  currentOptic = oid;
+  const d = demo();
+  if (d && d.weapons && d.weapons.weaponMods) {
+    const nextMods = JSON.parse(JSON.stringify(d.weapons.weaponMods));
+    if (!nextMods[currentId]) nextMods[currentId] = { optic: oid, curse: 'none' };
+    nextMods[currentId].optic = oid;
+    d.weapons.setWeaponMods(nextMods);
+  }
+  syncUIFromGame(currentId);
+}
+
+function syncUIFromGame(id) {
+  const d = demo();
+  if (!d) return;
+  snapshotOriginal(id);
+  const opts = WPN_OPTICS[id];
+  if (opts) {
+    const active = d.weapons && d.weapons.getActiveOptic ? d.weapons.getActiveOptic(id) : null;
+    if (!opts.includes(currentOptic)) currentOptic = (active && opts.includes(active)) ? active : DEF_OPTIC[id];
+    if (d.weapons && d.weapons.weaponMods && d.weapons.weaponMods[id]?.optic !== currentOptic) {
+      const nextMods = JSON.parse(JSON.stringify(d.weapons.weaponMods));
+      if (!nextMods[id]) nextMods[id] = { optic: currentOptic, curse: 'none' };
+      nextMods[id].optic = currentOptic;
+      d.weapons.setWeaponMods(nextMods);
+    }
+  } else {
+    currentOptic = null;
+  }
+  renderOpticButtons();
+  const dr = ensureDraft(id);
+  if (dr) {
+    const adsObj = (currentOptic && dr.adsByOptic && dr.adsByOptic[currentOptic]) || dr.ads;
+    for (const k of Object.keys(POSE_SPEC)) {
+      setCtrlVal(poseCtrl.ads[k], adsObj[k]);
+      setCtrlVal(poseCtrl.hip[k], dr.hip[k]);
+    }
+    applyPoseFromUI();
+  }
+  const effDef = (d.weapons && d.weapons.getWeaponDef && d.weapons.getWeaponDef(id)) || d.WEAPONS[id] || {};
+  const isMelee = effDef.kind === 'melee';
+  const tierBtn = document.getElementById('tierBtn');
+  if (tierBtn) {
+    const hasEvo = id === 'ar' || id === 'prowler';
+    tierBtn.classList.toggle('hidden', !hasEvo);
+    if (hasEvo) {
+      const t = d.weapons.getWeaponTier ? d.weapons.getWeaponTier(id) : (d.weapons.reactiveTier || 0);
+      tierBtn.textContent = `进化：${t === 3 ? 'MAX(3杀)' : t + '杀'}`;
+    }
+  }
+  for (const k of ALL_STAT_KEYS) {
+    const c = statCtrl[k];
+    const has = !isMelee && effDef[k] != null;
+    c.lab.classList.toggle('hidden', !has);
+    if (has) setCtrlVal(c, effDef[k]);
+  }
+  renderExport(id);
+}
+
+function formatWeaponExport(id) {
+  const d = demo();
+  if (!d) return '';
+  const dr = draftPose[id] || (d.POSE[id] ? clonePose(d.POSE[id], id) : null);
+  const def = d.WEAPONS[id] || {};
+  const orig = origStats[id] || {};
+  const catTag = def.category ? ` [${def.category}]` : '';
+  const lines = [`// === ${def.name || id}${catTag} (id: ${id}) ===`];
+  if (dr) {
+    const r = (v) => Number(v.toFixed(4));
+    const fmt = (o) => `[${r(o.sc)}, [${r(o.x)}, ${r(o.y)}, ${r(o.z)}], [${r(o.rx)}, ${r(o.ry)}, ${r(o.rz)}]]`;
+    lines.push(`POSE.${id} = {`);
+    lines.push(`  hip: ${fmt(dr.hip)},`);
+    lines.push(`  ads: ${fmt(dr.ads)},`);
+    const opts = WPN_OPTICS[id];
+    if (opts && dr.adsByOptic) {
+      lines.push(`  adsByOptic: {`);
+      for (const oid of opts) {
+        const key = /^[a-z]+$/i.test(oid) ? oid : `'${oid}'`;
+        const o = dr.adsByOptic[oid] || dr.ads;
+        lines.push(`    ${key}: ${fmt(o)},`);
+      }
+      lines.push(`  },`);
+    }
+    lines.push(`};`);
+  }
+  const statDiff = [];
+  for (const k of ALL_STAT_KEYS) {
+    if (def[k] != null && def[k] !== orig[k]) statDiff.push(`${k}: ${def[k]}`);
+  }
+  if (statDiff.length) {
+    lines.push(`WEAPONS.${id} 修改项: { ${statDiff.join(', ')} }`);
+  }
+  return lines.join('\n');
+}
+
+function renderExport(id) {
+  outEl.value = formatWeaponExport(id);
+}
+
+// 武器按钮网格
+const grid = document.getElementById('wpnGrid');
+const wpnBtns = {};
+WPN_LIST.forEach((w) => {
+  const b = document.createElement('button');
+  b.className = 'wpn-btn' + (w.isNew ? ' new' : '') + (w.id === currentId ? ' on' : '');
+  b.textContent = w.label;
+  b.onclick = () => switchWeapon(w.id);
+  grid.appendChild(b);
+  wpnBtns[w.id] = b;
+});
+
+async function switchWeapon(id) {
+  currentId = id;
+  currentOptic = DEF_OPTIC[id] || null;
+  for (const [k, b] of Object.entries(wpnBtns)) b.classList.toggle('on', k === id);
+  const d = demo();
+  if (!d || !ready) {
+    statusEl.textContent = `正在加载 ${id}...`;
+    f.src = `/?shot=1&noauto=1&w=${id}${adsOn ? '&ads=1' : ''}`;
+    return;
+  }
+  statusEl.textContent = `正在按需加载 ${id} 模型...`;
+  await d.selectWeapon(id);
+  d.setAds(adsOn);
+  syncUIFromGame(id);
+  statusEl.textContent = `就绪：${d.WEAPONS[id]?.name || id}（实时生效）`;
+}
+
+// Tabs
+document.querySelectorAll('.tab').forEach((el) => {
+  el.onclick = () => {
+    document.querySelectorAll('.tab').forEach((t) => t.classList.toggle('on', t === el));
+    const tab = el.dataset.tab;
+    document.getElementById('panePose').classList.toggle('hidden', tab !== 'pose');
+    document.getElementById('paneStats').classList.toggle('hidden', tab !== 'stats');
+  };
+});
+
+// 快捷操作按钮
 const tgl = document.getElementById('toggle');
 tgl.onclick = () => {
   adsOn = !adsOn;
-  tgl.textContent = adsOn
-    ? '当前预览：开镜 ADS　→　点击切到腰射'
-    : '当前预览：腰射 HIP　→　点击切到开镜';
-  tgl.style.background = adsOn ? '#0d3a52' : '#3a2a12';
-  tgl.style.color = adsOn ? '#7fe4ff' : '#ffc06a';
-  f.src = `/?shot=1&noauto=1&w=${wpn}${adsOn ? '&ads=1' : ''}`;
+  tgl.textContent = adsOn ? '当前：开镜 ADS' : '当前：腰射 HIP';
+  tgl.className = adsOn ? 'ads-on' : 'hip-on';
+  demo()?.setAds(adsOn);
 };
-document.getElementById('copy').onclick = () => {
-  const a = read('ads'), h = read('hip');
-  const txt =
-`ADS_POS = [${a.x}, ${a.y}, ${a.z}]
-ADS_SCALE = ${a.sc}
-ADS_ROT = [${a.rx}, ${a.ry}, ${a.rz}]  // 度
 
-HIP_POS = [${h.x}, ${h.y}, ${h.z}]
-HIP_SCALE = ${h.sc}
-HIP_ROT = [${h.rx}, ${h.ry}, ${h.rz}]  // 度`;
-  document.getElementById('out').value = txt;
-  navigator.clipboard.writeText(txt);
+const fireBtn = document.getElementById('fireBtn');
+const stopFire = () => { fireBtn.classList.remove('firing'); demo()?.setFire(false); };
+fireBtn.addEventListener('pointerdown', (e) => {
+  e.preventDefault();
+  fireBtn.classList.add('firing');
+  const d = demo();
+  if (d) {
+    if (soundOn) { d.audio.enabled = true; d.audio.resume?.(); }
+    d.setFire(true);
+  }
+});
+window.addEventListener('pointerup', stopFire);
+fireBtn.addEventListener('pointerleave', stopFire);
+fireBtn.addEventListener('pointercancel', stopFire);
+
+document.getElementById('reloadBtn').onclick = () => {
+  const d = demo();
+  if (!d) return;
+  if (d.weapons.mag >= d.weapons.def.mag) d.weapons.mag = Math.max(0, d.weapons.def.mag - 1);
+  d.weapons.reload();
 };
-document.getElementById('sync').onclick = () => {
-  syncFromGame();
-  lastCurrent = f.contentWindow.__demo && f.contentWindow.__demo.weapons
-    ? f.contentWindow.__demo.weapons.current : null;
-  push();
+
+document.getElementById('aimBtn').onclick = () => {
+  const d = demo();
+  if (!d) return;
+  d.player.yaw = 0;
+  d.player.pitch = -0.02;
 };
-setInterval(push, 300);
-f.onload = () => {
-  [600, 1200, 2000, 3000, 5000].forEach((ms) => setTimeout(() => { syncFromGame(); push(); }, ms));
+
+const tierBtnEl = document.getElementById('tierBtn');
+if (tierBtnEl) {
+  tierBtnEl.onclick = () => {
+    const d = demo();
+    if (!d || !d.weapons) return;
+    const cur = d.weapons.getWeaponTier ? d.weapons.getWeaponTier(currentId) : (d.weapons.reactiveTier || 0);
+    const next = (cur + 1) % 4;
+    if (!d.weapons.weaponKills) d.weapons.weaponKills = {};
+    d.weapons.weaponKills[currentId] = next;
+    d.weapons._applyReactive(next, next > 0, currentId);
+    tierBtnEl.textContent = `进化：${next === 3 ? 'MAX(3杀)' : next + '杀'}`;
+  };
+}
+
+const sndBtn = document.getElementById('sndBtn');
+sndBtn.onclick = () => {
+  soundOn = !soundOn;
+  sndBtn.textContent = soundOn ? '声音：开' : '声音：关';
+  const d = demo();
+  if (d) {
+    d.audio.enabled = soundOn;
+    if (soundOn) d.audio.resume?.();
+  }
 };
+
+document.getElementById('copyOne').onclick = async () => {
+  const txt = formatWeaponExport(currentId);
+  outEl.value = txt;
+  try { await navigator.clipboard.writeText(txt); } catch {}
+  const btn = document.getElementById('copyOne');
+  btn.textContent = '已复制！';
+  setTimeout(() => { btn.textContent = '复制当前武器参数'; }, 1200);
+};
+
+document.getElementById('copyAll').onclick = async () => {
+  const ids = tunedSet.size ? [...tunedSet] : [currentId];
+  const txt = ids.map((id) => formatWeaponExport(id)).join('\n\n');
+  outEl.value = txt;
+  try { await navigator.clipboard.writeText(txt); } catch {}
+  const btn = document.getElementById('copyAll');
+  btn.textContent = `已复制 ${ids.length} 把！`;
+  setTimeout(() => { btn.textContent = '复制全部已调武器'; }, 1200);
+};
+
+document.getElementById('resetOne').onclick = () => {
+  const d = demo();
+  if (!d) return;
+  if (origPose[currentId]) {
+    draftPose[currentId] = JSON.parse(JSON.stringify(origPose[currentId]));
+  }
+  delete tunedOptics[currentId];
+  if (origStats[currentId] && d.WEAPONS[currentId]) {
+    Object.assign(d.WEAPONS[currentId], origStats[currentId]);
+    if (origStats[currentId].damageBody != null) d.WEAPONS[currentId].damage = origStats[currentId].damageBody;
+    if (origStats[currentId].mag != null) {
+      d.weapons.mag = origStats[currentId].mag;
+      d.hud.setAmmo(d.weapons.mag, d.weapons.reserve);
+    }
+  }
+  tunedSet.delete(currentId);
+  syncUIFromGame(currentId);
+};
+
+// 初始化加载 iframe 并等待首个武器 GLB 就绪
+f.src = `/?shot=1&noauto=1&w=${currentId}`;
+(function waitReady(tries = 0) {
+  const d = demo();
+  const w = d && d.weapons;
+  const m = w && w.models && w.models[currentId];
+  if (d && w && m && m.userData && m.userData.isUnpacked && w.current === currentId) {
+    ready = true;
+    syncUIFromGame(currentId);
+    statusEl.textContent = `就绪：${d.WEAPONS[currentId]?.name || currentId}（实时生效）`;
+    return;
+  }
+  if (tries > 150) {
+    ready = true;
+    syncUIFromGame(currentId);
+    statusEl.textContent = `就绪（超时回退）：${currentId}`;
+    return;
+  }
+  setTimeout(() => waitReady(tries + 1), 100);
+})();
 </script></body></html>

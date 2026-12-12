@@ -14,15 +14,38 @@ import { AudioEngine } from './audio.js';
 import { HUD } from './hud.js';
 import { GLTFLoader as GLTFLoaderCtor } from 'three/addons/loaders/GLTFLoader.js';
 window.__GLTFLoader = GLTFLoaderCtor;
-import { loadAssetManifest, applyUnpackedAssets } from './assets.js';
+import { loadAssetManifest, applyUnpackedAssets, createWeaponAssetManager } from './assets.js';
 import { installInputGuards } from './inputguard.js';
-import { loadSettings, saveSettings, bindHas, actionsForCode, codeLabel, PAD_AIM_ASSIST } from './settings.js';
+import { loadSettings, saveSettings, bindHas, actionsForCode, codeLabel, PAD_AIM_ASSIST, MAPS } from './settings.js';
 import { createSettingsUI } from './settingsui.js';
 import { GamepadInput } from './gamepad.js';
-import { RENDER } from './config.js';
+import { RENDER, WEAPONS } from './config.js';
 // ---- 联机（?mp）----
 // 只在 URL 带 ?mp 时生效；不带参数时 installMP 返回 null，单机逻辑完全不受影响。
 import { installMP } from '../mp/boot-mp.js';
+
+// ---- 静态资源版本穿透 ----
+// 服务器返回 index.html 时会注入 window.__ASSET_VER = BUILD。
+// 这里把它拼到所有 assets/ 资源的 URL 上，让「换版本 = 换 URL」：
+//   assets/models/weapon_r99.glb  →  assets/models/weapon_r99.glb?v=2026-12-12T08%3A46...
+// 这样浏览器不会拿旧缓存去对新 JS —— 之前 R-99 鳃片、哈沃克枪管、
+// 和平神话部件「丢失或错位」全部是「新 JS + 旧 GLB」导致的。
+//
+// 必须放在任何 loader 创建之前：DefaultLoadingManager 是全局单例，
+// GLTFLoader / TextureLoader 在没显式传 manager 时都会走它。
+(function installAssetVersioning() {
+  const ver = (typeof window !== 'undefined' && window.__ASSET_VER) || '';
+  if (!ver) return;                     // 本地直接开文件、或服务端未注入 → 不加参数
+  const suffix = `v=${encodeURIComponent(ver)}`;
+
+  THREE.DefaultLoadingManager.setURLModifier((url) => {
+    if (!url || typeof url !== 'string') return url;
+    if (url.startsWith('blob:') || url.startsWith('data:')) return url;  // 内联资源别碰
+    if (url.indexOf('assets/') < 0) return url;                          // 只处理游戏资源
+    if (/([?&])v=/.test(url)) return url;                                // 已带版本号，别重复
+    return url + (url.indexOf('?') >= 0 ? '&' : '?') + suffix;
+  });
+})();
 
 // ---- 设置（localStorage 持久化）----
 const settings = loadSettings();
@@ -34,6 +57,12 @@ window.addEventListener('error', (e) => console.error('[boot] error', e.message,
 const canvas = document.getElementById('gl');
 const params = new URLSearchParams(location.search);
 const AUTOSHOT = params.has('shot');
+// 与统一入口（index.html / world.js / boot-mp.js）严格对齐：URL ?mp 或双存储 mp.mode==='mp' 均视为联机模式
+const MP_MODE = params.has('mp') || (() => {
+  try { const v = localStorage.getItem('mp.mode'); if (v != null) return v === 'mp'; } catch { /* ignore */ }
+  try { return sessionStorage.getItem('mp.mode') === 'mp'; } catch { /* ignore */ }
+  return false;
+})();
 
 // ---------------- 渲染器 ----------------
 const renderer = new THREE.WebGLRenderer({
@@ -42,7 +71,7 @@ const renderer = new THREE.WebGLRenderer({
   powerPreference: 'high-performance',
   stencil: false,
 });
-renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, RENDER.pixelRatioCap));
+renderer.setPixelRatio(1);
 renderer.setSize(window.innerWidth, window.innerHeight, false);
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFSoftShadowMap;
@@ -76,9 +105,36 @@ if (location.search.includes('probe')) {
 }
 
 // ---------------- 世界 ----------------
-// 只保留原自制现代都市（地图二）；Modern City Block 已备份并从构建中删除。
+// 支持无限城 2.0（city）/ 晴空八人竞技场（arena）/ 雨夜港湾（harbor）三张地图切换
 const physics = new PhysicsWorld();
-const world = buildWorld(scene, physics, renderer);
+const world = buildWorld(scene, physics, renderer, settings.map);
+
+// ---------------- 开始界面地图选择器（仅离线单机模式显示；联机模式严格由大厅房间决定，防止刷错图或暂停误点断连） ----------------
+const mapSelectorEl = document.getElementById('mapSelector');
+if (mapSelectorEl && MP_MODE) {
+  mapSelectorEl.style.display = 'none';
+} else if (mapSelectorEl) {
+  const activeMap = world.name || 'city';
+  mapSelectorEl.innerHTML = MAPS.map((m) => `
+    <button class="mapcard${m.id === activeMap ? ' on' : ''}" data-map="${m.id}" type="button">
+      <div class="mtag"><em>${m.tag}</em>${m.isNew ? '<i class="mnew">NEW</i>' : ''}</div>
+      <b>${m.label}</b>
+      <span>${m.desc}</span>
+    </button>`).join('');
+  mapSelectorEl.addEventListener('click', (ev) => {
+    const btn = ev.target.closest('[data-map]');
+    if (!btn) return;
+    const nextMap = btn.dataset.map;
+    if (!nextMap || nextMap === activeMap) return;
+    settings.map = nextMap;
+    saveSettings(settings);
+    // 单人切图走 settings.map + 干净 URL，不给地址栏残留 ?map=（否则后续切联机时会压过房间地图）
+    const url = new URL(location.href);
+    url.searchParams.delete('mp');
+    url.searchParams.delete('map');
+    location.href = url.pathname + (url.search || '');
+  });
+}
 
 // ---------------- 系统 ----------------
 const audio = new AudioEngine();
@@ -92,6 +148,9 @@ function refreshTacticalKeyLabel() {
   const arr = settings.binds && settings.binds.tactical;
   const code = Array.isArray(arr) ? arr[0] : arr;
   hud.setTacticalKey(codeLabel(code));
+  const fmArr = settings.binds && settings.binds.fireMode;
+  const fmCode = Array.isArray(fmArr) ? (fmArr[0] || fmArr[1]) : fmArr;
+  hud.setFireModeKey?.(codeLabel(fmCode || 'KeyB'));
 }
 refreshTacticalKeyLabel();
 window.__hud = hud;
@@ -107,10 +166,40 @@ const weapons = new WeaponSystem(camera, scene, physics, player, audio, hud);
 const tactical = new TacticalSystem(scene, camera, player, physics, hud, audio);
 window.__tactical = tactical;
 
+let pauseRenderDirty = true;
+
+/** 按需懒加载武器模型管理器（启动载入 manifest 后初始化，切配枪/传家宝时按需加载并释放旧枪） */
+let weaponAssetMgr = null;
+const desiredWeaponIds = () => {
+  const base = [
+    ...(Array.isArray(settings.loadout) && settings.loadout.length ? settings.loadout : ['ar', 'smg']),
+    settings.heirloom === 'rivnation' ? 'knife2' : 'knife',
+  ];
+  const wParam = AUTOSHOT ? params.get('w') : null;
+  if (wParam && WEAPONS[wParam] && !base.includes(wParam)) base.push(wParam);
+  return base;
+};
+function initWeaponAssetManager(manifest) {
+  if (!manifest || weaponAssetMgr) return;
+  weaponAssetMgr = createWeaponAssetManager({
+    manifest,
+    weapons,
+    onStatus: (t) => hud.setLoadNote(t),
+    onModelReady: () => {
+      try { renderer.compile(weapons.vmScene, weapons.vmCamera); } catch { /* ignore */ }
+      pauseRenderDirty = true;
+    },
+  });
+  window.__ensureWeaponLoaded = (id) => weaponAssetMgr?.ensureLoaded(id);
+}
+
 function applySettings() {
   player.fovBase = settings.fov;
   player.adsSens = settings.adsSensScale;
-  mouseSensMul = settings.sensitivity;
+  mouseSensMul = (settings.sens180 > 0)
+    ? (Math.PI / (settings.sens180 * 0.0022))
+    : settings.sensitivity;
+  player.sensScale = 1;
   if (audio.master) audio.master.gain.value = 0.95 * settings.volume;
   audio.setAmbientVolume?.(settings.ambientVolume ?? 1);
   weapons.setBallisticsMode?.(settings.ballistics || 'visual');
@@ -121,19 +210,21 @@ function applySettings() {
   window.__enemyShield = Number.isFinite(Number(settings.enemyShield)) ? Number(settings.enemyShield) : 100;
   window.__applyEnemySettings?.();
   hud.setCrosshairConfigs?.(settings.crosshairs, settings.crosshair);
+  hud.setOpticReticles?.(settings.opticReticles);
   weapons.setSegmentedReload?.(!!settings.segmentedReload);
   weapons.setMeleeChoice?.(settings.heirloom === 'rivnation' ? 'knife2' : 'knife');
   weapons.setBatColor?.(settings.batColor || 'original');
+  weapons.setProwlerSkin?.(settings.prowlerSkin || 'original');
+  weapons.setR99Skin?.(settings.r99Skin || 'original');
+  weapons.setPeacekeeperSkin?.(settings.peacekeeperSkin || 'original');
   weapons.setLoadout?.(settings.loadout);
-  // 180° 距离优先：sens = π / px，再除以基础 viewSens 得到倍率
-  player.sensScale = (settings.sens180 > 0)
-    ? (Math.PI / settings.sens180) / 0.0022
-    : settings.sensitivity;
+  weapons.setWeaponMods?.(settings.weaponMods);
+  weaponAssetMgr?.sync(desiredWeaponIds());
+  pauseRenderDirty = true;
 }
 applySettings();
 saveSettings(settings);
 const enemies = new EnemyManager(scene, physics, player, audio, world.spawnPoints, world.spawnPoints.map((p) => p.clone()));
-const MP_MODE = params.has('mp');
 // 联机模式下没有本地 AI 敌人，对手由服务端广播过来
 const initialEnemyCount = MP_MODE ? 0
   : (AUTOSHOT ? 8 : Math.max(1, Math.min(16, Math.round(Number(settings.enemyCount) || 7))));
@@ -188,11 +279,11 @@ window.__mp = mp;
 
 // ---------------- 后处理 ----------------
 const composer = new EffectComposer(renderer);
-composer.setPixelRatio(Math.min(window.devicePixelRatio || 1, RENDER.pixelRatioCap));
+composer.setPixelRatio(1);
 composer.setSize(window.innerWidth, window.innerHeight);
 composer.addPass(new RenderPass(scene, camera));
 const bloom = new UnrealBloomPass(
-  new THREE.Vector2(window.innerWidth, window.innerHeight),
+  new THREE.Vector2(Math.max(1, Math.floor(window.innerWidth / 2)), Math.max(1, Math.floor(window.innerHeight / 2))),
   RENDER.bloomStrength,
   RENDER.bloomRadius,
   RENDER.bloomThreshold
@@ -201,20 +292,22 @@ composer.addPass(bloom);
 composer.addPass(new OutputPass());
 
 // ---------------- 分辨率 / 窗口模式 ----------------
-// 分辨率严格按设置里的宽×高渲染；画布 CSS 始终铺满窗口，
-// 因此窗口/全屏比例和所选比例不同时会自动拉伸（不做黑边/裁切）。
+// 分辨率严格按设置里的宽×高物理像素渲染（pixelRatio=1，避免高 DPI 笔记本隐式超采）；
+// Bloom 泛光金字塔走半分辨率（主画面保持 100% 锐利，节省约 75% 后处理带宽）。
 function applyRenderResolution() {
   const [tw, th] = String(settings.resolution || '1600x900').split('x').map(Number);
   const targetW = Math.max(320, Math.min(7680, Number.isFinite(tw) ? tw : 1600));
   const targetH = Math.max(240, Math.min(4320, Number.isFinite(th) ? th : 900));
   camera.aspect = targetW / targetH;
   camera.updateProjectionMatrix();
-  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, RENDER.pixelRatioCap));
+  renderer.setPixelRatio(1);
   renderer.setSize(targetW, targetH, false);   // false：保留 canvas 的 100% CSS 尺寸
   renderer.domElement.style.width = '100%';
   renderer.domElement.style.height = '100%';
+  composer.setPixelRatio(1);
   composer.setSize(targetW, targetH);
-  bloom.setSize(targetW, targetH);
+  bloom.setSize(Math.max(1, Math.floor(targetW / 2)), Math.max(1, Math.floor(targetH / 2)));
+  pauseRenderDirty = true;
 }
 
 let appliedDisplayKey = '';
@@ -260,8 +353,10 @@ const input = {
   zoomPressed: false, tacticalPressed: false,
   tacticalHeld: false, tacticalReleased: false,
   mouseDX: 0, mouseDY: 0,
-  // 手柄：视角增量（弧度/帧，已含灵敏度与曲线）与移动轴
-  padLookX: 0, padLookY: 0, padFwd: 0, padSide: 0,
+  // Apex Lurch / TS：本帧滚轮 W 或空中方向点按脉冲计数与方向（每帧末清空）
+  lurchTicks: 0, lurchFwd: 0, lurchSide: 0,
+  // 手柄：视角增量（弧度/帧，已含灵敏度与曲线）
+  padLookX: 0, padLookY: 0,
 };
 
 // ---- 手柄 ----
@@ -270,6 +365,10 @@ const PAD_DEG_PER_SEC = 120;
 const DEG2RAD = Math.PI / 180;
 /** 辅助瞄准判定的锥角：准心距目标在此角度内才生效 */
 const AIM_ASSIST_CONE = 6 * Math.PI / 180;
+/** 手柄 L3 切换式冲刺状态：点击开启，左摇杆停止前推时自动关闭 */
+let padSprintToggle = false;
+/** 「始终奔跑」自动激活标记：仅由始终奔跑拉起时在松键/关闭后复位，避免覆盖自检或手动 Shift */
+let autoSprintActive = false;
 
 const gamepad = new GamepadInput({ onAction: onPadAction });
 window.__gamepad = gamepad;
@@ -361,6 +460,9 @@ function pressAction(action) {
       break;
     case 'ads': setAdsPressed(true); break;
     case 'tactical': input.tacticalPressed = true; input.tacticalHeld = true; break;
+    case 'fireMode':
+      if (started && !paused && !player.dead) weapons?.toggleFireMode?.();
+      break;
     default: break;   // forward/back/left/right 走 keys 集合
   }
 }
@@ -386,6 +488,15 @@ function onPadAction(action, down) {
     if (down) input.firePressed = true;
     return;
   }
+  // 手柄 L3 冲刺走切换式（FPS 通用手感，无需一边推摇杆一边死按 L3）
+  if (action === 'sprint') {
+    if (down) {
+      if (weapons && weapons.def && weapons.def.adsFov2 != null && weapons.adsT > 0.5) return;
+      padSprintToggle = !padSprintToggle;
+      input.sprintHeld = padSprintToggle;
+    }
+    return;
+  }
   if (down) pressAction(action);
   else releaseAction(action);
 }
@@ -396,6 +507,17 @@ const CTRL_CROUCH = false;
 
 // ---- 浏览器快捷手势防护（右键菜单/滚动/后退/缩放/拖拽/选中）----
 let wheelAt = 0;
+const wheelTimers = new Map();
+function recordLurchPulse(acts) {
+  let hit = false;
+  for (const a of acts) {
+    if (a === 'forward') { input.lurchFwd += 1; hit = true; }
+    else if (a === 'back') { input.lurchFwd -= 1; hit = true; }
+    else if (a === 'right') { input.lurchSide += 1; hit = true; }
+    else if (a === 'left') { input.lurchSide -= 1; hit = true; }
+  }
+  if (hit) input.lurchTicks++;
+}
 installInputGuards({
   isActive: () => started && !paused,
   onWheel: (ev) => {
@@ -403,20 +525,24 @@ installInputGuards({
     const code = ev && ev.deltaY > 0 ? 'WheelDown' : 'WheelUp';
     const acts = actionsForCode(settings.binds, code);
     if (!acts.length) return;
-    // 方向类动作（forward/back/left/right）走快速通道：tap-strafe 靠每秒 10~20 格滚轮
-    // 连续输入来实现「细分转向」，160ms 节流会吞掉大部分脉冲。
+    // 方向类动作（forward/back/left/right）走无节流快速通道：每格滚轮产生 1 次 Apex Lurch 脉冲
     const isMove = acts.some((a) => a === 'forward' || a === 'back' || a === 'left' || a === 'right');
     if (!isMove) {
       if (now - wheelAt < 160) return;
       wheelAt = now;
+    } else {
+      recordLurchPulse(acts);
     }
     keys.add(code);
     for (const a of acts) pressAction(a);
-    // 脉冲收窄到 45ms：够一帧读到 wish，又不至于让滚轮「粘住」变成按住
-    setTimeout(() => {
+    // 同键位防旧定时器误删新脉冲：刷新该 code 的释放计时器
+    const prevTimer = wheelTimers.get(code);
+    if (prevTimer) clearTimeout(prevTimer);
+    wheelTimers.set(code, setTimeout(() => {
+      wheelTimers.delete(code);
       keys.delete(code);
       for (const a of acts) releaseAction(a);
-    }, isMove ? 45 : 90);
+    }, isMove ? 45 : 90));
   },
 });
 
@@ -432,6 +558,7 @@ window.addEventListener('keydown', (ev) => {
   }
   keys.add(ev.code);
   const acts = actionsForCode(settings.binds, ev.code);
+  recordLurchPulse(acts);
   for (const a of acts) pressAction(a);
   if (ev.code === 'Space' || ev.code === 'Tab') ev.preventDefault();
   if (ev.code === 'ControlLeft' || ev.code === 'ControlRight') {
@@ -453,8 +580,11 @@ window.addEventListener('blur', () => {
   keys.clear();
   input.fwd = 0; input.side = 0;
   input.jumpHeld = false; input.crouchHeld = false; input.sprintHeld = false;
+  padSprintToggle = false;
+  autoSprintActive = false;
   input.fireHeld = false; input.adsHeld = false;
   input.tacticalHeld = false; input.tacticalPressed = false; input.tacticalReleased = false;
+  input.lurchTicks = 0; input.lurchFwd = 0; input.lurchSide = 0;
 });
 
 canvas.addEventListener('mousedown', (ev) => {
@@ -488,9 +618,12 @@ window.addEventListener('mousemove', (ev) => {
 const startBtn = document.getElementById('startBtn');
 
 function requestLock() {
-  if (canvas.requestPointerLock) {
+  if (!canvas.requestPointerLock) return;
+  try {
     const p = canvas.requestPointerLock({ unadjustedMovement: true });
-    if (p && p.catch) p.catch(() => {});
+    if (p && p.catch) p.catch(() => { try { canvas.requestPointerLock(); } catch { /* ignore */ } });
+  } catch {
+    try { canvas.requestPointerLock(); } catch { /* ignore */ }
   }
 }
 
@@ -515,16 +648,21 @@ async function startGame() {
   audio.init();
   audio.resume();
   // 解包模型还没就位时先藏起 viewmodel，避免露出程序化「方块枪」
-  const ready = weapons.models && weapons.models.ar && weapons.models.ar.userData.isUnpacked;
-  weapons.viewModelRoot.visible = !!ready;
+  const curModel = weapons.models && weapons.models[weapons.current];
+  weapons.viewModelRoot.visible = !!(curModel && curModel.userData && curModel.userData.isUnpacked);
   if (!AUTOSHOT) requestLock();
-  // 解包资产
+  // 解包资产（按当前携带的 2 主枪 + 1 近战按需加载）
   const manifest = await loadAssetManifest();
   if (manifest) {
+    initWeaponAssetManager(manifest);
+    const activeIds = desiredWeaponIds();
     await applyUnpackedAssets({
       manifest, world, weapons, audio,
+      activeWeaponIds: activeIds,
       onStatus: (t) => hud.setLoadNote(t),
     });
+    // 启动期间若玩家切过配枪，补齐同步并释放多余旧枪
+    await weaponAssetMgr?.sync(desiredWeaponIds());
     if (manifest.audio) await audio.unlockAndLoad({ audio: manifest.audio });
     setTimeout(() => hud.setLoadNote(''), 2600);
   } else {
@@ -548,6 +686,7 @@ document.addEventListener('visibilitychange', () => {
   } else {
     audio.resume?.();
     last = performance.now() / 1000;   // 关键：丢掉后台期间累积的时间
+    pauseRenderDirty = true;
   }
 });
 window.addEventListener('blur', () => { audio.suspend?.(); });
@@ -558,6 +697,7 @@ document.addEventListener('pointerlockchange', () => {
   if (!started) return;
   if (!locked && !AUTOSHOT) {
     paused = true;
+    pauseRenderDirty = true;
     startBtn.textContent = '继续 · 点击恢复';
     hud.showStart(true);
     audio.suspend?.();            // ← 暂停时静音（背景音/滑铲/跑墙一起停）
@@ -581,6 +721,7 @@ player.events.onDeath = () => {
   hud.setRespawnNote('3 秒后重新投放');
 };
 player.events.onJump = () => weapons.autoInspectFromMove?.();
+player.events.onSlideJump = () => { if (settings.crouchMode === 'toggle') resetCrouch(); };
 player.events.onWallJump = () => weapons.autoInspectFromMove?.();
 
 function doRespawn() {
@@ -598,33 +739,105 @@ function doRespawn() {
 // ---------------- 主循环 ----------------
 const _aaFwd = new THREE.Vector3();
 const _aaDir = new THREE.Vector3();
+// Apex PC 0.3 辅助瞄准追踪态：记录上一帧锁定目标的相对球面角，计算 0ms 旋转跟枪增量
+let _aaTarget = null;
+let _aaPrevYaw = 0;
+let _aaPrevPitch = 0;
 
 /**
- * 辅助瞄准权重：准心锥内最近的敌人给出 0..1 的贴近程度。
- * 1 = 正对躯干中心，0 = 在锥外 / 没有目标。
- * 系数固定为 PAD_AIM_ASSIST（不读取玩家设置，避免调高系数获得不对称优势）。
- * 只读场景状态，不改任何东西。
+ * Apex Legends PC 0.3 对齐版手柄辅助瞄准（固定 PAD_AIM_ASSIST = 0.3，不开放调高）：
+ *   1) 高倍狙击镜（scope: true，如 Kraber / Charge Rifle）按 Apex 规则关闭辅助瞄准；
+ *   2) 以敌人世界尺寸气泡（而非固定 6° 锥角）计算触发范围，远距离不再提前发黏；
+ *   3) 双层叠加：瞄准减速（Slowdown，峰值 38%）+ 旋转自瞄（Rotational AA，0.3 倍相对角位移跟枪，
+ *      仅在左摇杆移动或右摇杆推杆时激活，放置手柄不动时不自动锁人），并做墙体 LOS 遮挡校验。
  */
-function padAimAssistWeight() {
-  if (!enemies || !Array.isArray(enemies.enemies) || !camera) return 0;
-  _aaFwd.set(0, 0, -1).applyQuaternion(camera.quaternion);
-  let best = 0;
-  for (const e of enemies.enemies) {
-    if (!e || !e.alive || !e.pos) continue;
-    _aaDir.copy(e.pos);
-    _aaDir.y += 0.9;               // 从脚底抬到躯干中心
-    _aaDir.sub(camera.position);
-    const dist = _aaDir.length();
-    if (dist < 0.8 || dist > 70) continue;
-    _aaDir.divideScalar(dist);
-    const cosA = _aaFwd.dot(_aaDir);
-    if (cosA <= 0) continue;       // 背后的目标不参与
-    const angle = Math.acos(Math.min(1, cosA));
-    if (angle > AIM_ASSIST_CONE) continue;
-    const w = 1 - angle / AIM_ASSIST_CONE;
-    if (w > best) best = w;
+function computePadAimAssist(adsNow, engaged) {
+  const zero = { slow: 0, rotYaw: 0, rotPitch: 0 };
+  if (adsNow && weapons && weapons.def && weapons.def.scope) {
+    _aaTarget = null;
+    return zero;
   }
-  return best;
+  // 兼容单机 AI 与联机远程玩家（联机模式下目标挂在 weapons.enemies 上）
+  const targets = (weapons && Array.isArray(weapons.enemies) && weapons.enemies.length)
+    ? weapons.enemies
+    : (enemies && Array.isArray(enemies.enemies) ? enemies.enemies : null);
+  if (!targets || !camera) {
+    _aaTarget = null;
+    return zero;
+  }
+  _aaFwd.set(0, 0, -1).applyQuaternion(camera.quaternion);
+  const maxRange = adsNow ? 68 : 52;
+  const rotMaxRange = adsNow ? 56 : 44;
+
+  let pick = null;
+  let pickAngle = Infinity;
+  let pickDist = 0;
+  let pickSlowCone = 0;
+  let pickRotCone = 0;
+  let pickYaw = 0;
+  let pickPitch = 0;
+
+  for (const e of targets) {
+    if (!e || !e.alive || !e.pos) continue;
+    const rx = e.pos.x - camera.position.x;
+    const ry = (e.pos.y + 1.05) - camera.position.y;
+    const rz = e.pos.z - camera.position.z;
+    const dist = Math.hypot(rx, ry, rz);
+    if (dist < 1.2 || dist > maxRange) continue;
+    _aaDir.set(rx / dist, ry / dist, rz / dist);
+    const cosA = _aaFwd.dot(_aaDir);
+    if (cosA <= 0) continue;
+    const angle = Math.acos(Math.min(1, cosA));
+    const slowCone = Math.max(0.022, Math.min(0.165, Math.atan2(1.05, dist)));
+    if (angle > slowCone || angle >= pickAngle) continue;
+    if (physics && physics.raycast) {
+      const blocked = physics.raycast(
+        [camera.position.x, camera.position.y, camera.position.z],
+        [_aaDir.x, _aaDir.y, _aaDir.z],
+        Math.max(0.1, dist - 0.5),
+      );
+      if (blocked) continue;
+    }
+    const flat = Math.hypot(rx, rz);
+    pick = e;
+    pickAngle = angle;
+    pickDist = dist;
+    pickSlowCone = slowCone;
+    pickRotCone = Math.max(0.016, Math.min(0.13, Math.atan2(0.80, dist)));
+    pickYaw = Math.atan2(-rx, -rz);
+    pickPitch = Math.atan2(ry, Math.max(0.01, flat));
+  }
+
+  if (!pick) {
+    _aaTarget = null;
+    return zero;
+  }
+
+  const slowW = Math.max(0, 1 - pickAngle / pickSlowCone);
+  const slow = 0.38 * slowW;
+
+  let rotYaw = 0;
+  let rotPitch = 0;
+  if (_aaTarget === pick && engaged && pickAngle <= pickRotCone && pickDist <= rotMaxRange) {
+    let dYaw = pickYaw - _aaPrevYaw;
+    if (dYaw > Math.PI) dYaw -= Math.PI * 2;
+    else if (dYaw < -Math.PI) dYaw += Math.PI * 2;
+    const dPitch = pickPitch - _aaPrevPitch;
+    if (Math.abs(dYaw) < 0.35 && Math.abs(dPitch) < 0.25) {
+      const nearFade = Math.min(1, Math.max(0, (pickDist - 1.2) / 1.8));
+      const farFade = pickDist > rotMaxRange * 0.78
+        ? Math.max(0, 1 - (pickDist - rotMaxRange * 0.78) / (rotMaxRange * 0.22))
+        : 1;
+      const edgeFade = Math.min(1, (1 - pickAngle / pickRotCone) * 2.2);
+      const strength = PAD_AIM_ASSIST * nearFade * farFade * edgeFade;
+      rotYaw = dYaw * strength;
+      rotPitch = dPitch * strength * 0.75;
+    }
+  }
+  _aaTarget = pick;
+  _aaPrevYaw = pickYaw;
+  _aaPrevPitch = pickPitch;
+  return { slow, rotYaw, rotPitch };
 }
 
 let last = performance.now() / 1000;
@@ -638,7 +851,7 @@ function frame(now) {
   if (dt > 0.05) dt = 0.05;   // 后台节流回来时避免一帧跑几秒
   if (dt <= 0) dt = 0.0001;
   window.__demoStats.frames++;
-  // 失焦/暂停：只渲染，不推进世界（Win 键、Alt+Tab 回来不会卡死）
+  // 失焦/暂停：切到后台停渲省电（联机仍保活 mp.update）；单机暂停仅补渲 1 帧，联机暂停保持软暂停实况画面
   if (paused || document.hidden) {
     // 死亡倒计时必须继续（否则切屏后卡在「义体重连」界面回不来）
     if (respawnDeadline > 0 || (mp && mp.handlesRespawn && player.dead)) {
@@ -648,7 +861,7 @@ function frame(now) {
         : Math.max(0, (respawnDeadline - performance.now()) / 1000);
       hud.setRespawnNote(`${respawnTimer.toFixed(1)} 秒后重新投放`);
       // 联机模式复活由服务端 RESPAWN 决定，本地绝不能自己重生
-      if (respawnTimer <= 0 && !(mp && mp.handlesRespawn)) { respawnDeadline = 0; doRespawn(); }
+      if (respawnTimer <= 0 && !(mp && mp.handlesRespawn)) { respawnDeadline = 0; doRespawn(); pauseRenderDirty = true; }
     }
 
     // 联机软暂停：ESC 会把世界整个冻住，人物就僵在原地像个靶子。
@@ -666,7 +879,7 @@ function frame(now) {
         zoomPressed: false, tacticalPressed: false,
         tacticalHeld: false, tacticalReleased: false,
         mouseDX: 0, mouseDY: 0,
-        padLookX: 0, padLookY: 0, padFwd: 0, padSide: 0,
+        padLookX: 0, padLookY: 0,
       };
       elapsed += dt;
       player.update(dt, zero);
@@ -676,22 +889,35 @@ function frame(now) {
       world.update(dt, camera.position);
       hud.update(player, dt, enemies.alive);
       mp.update(dt);
+    } else if (mp) {
+      mp.update(dt);
     }
 
-    composer.render();
-    const pa = renderer.autoClear;
-    renderer.autoClear = false;
-    renderer.clearDepth();
-    if (weapons.viewModelRoot.visible) renderer.render(weapons.vmScene, weapons.vmCamera);
-    renderer.autoClear = pa;
+    if (document.hidden) return;
+    if ((mp && started) || pauseRenderDirty) {
+      pauseRenderDirty = false;
+      composer.render();
+      const pa = renderer.autoClear;
+      renderer.autoClear = false;
+      renderer.clearDepth();
+      if (weapons.viewModelRoot.visible) renderer.render(weapons.vmScene, weapons.vmCamera);
+      renderer.autoClear = pa;
+    }
     return;
   }
+  pauseRenderDirty = true;
   elapsed += dt;
 
-  // ---- 手柄：每帧读取摇杆与按键（按键边沿已在 poll 内部回调 onPadAction）----
-  gamepad.poll(settings);
+  // ---- 手柄：仅在「手柄模式 + 游戏进行中 + 未开设置面板」时派发按键动作 ----
+  const canPadAct = started && !paused && settings.inputDevice === 'pad'
+    && !(window.__settingsUI && window.__settingsUI.isOpen());
+  gamepad.poll(settings, { emitActions: canPadAct });
   // 输入方式选「手柄」且真的插了手柄才接管；没插手柄时回落键鼠，避免直接没法玩
-  const padOn = settings.inputDevice === 'pad' && gamepad.connected;
+  const padOn = canPadAct && gamepad.connected;
+  if (!padOn && padSprintToggle) {
+    padSprintToggle = false;
+    input.sprintHeld = false;
+  }
 
   // 键盘 → 轴输入
   const held = (action) => (settings.binds[action] || []).some((c) => c && keys.has(c));
@@ -704,26 +930,59 @@ function frame(now) {
   if (padOn) {
     input.fwd = Math.max(-1, Math.min(1, input.fwd - gamepad.ly));
     input.side = Math.max(-1, Math.min(1, input.side + gamepad.lx));
+    // L3 切换式冲刺：左摇杆停止前推（回中或后拉）时自动关闭冲刺
+    if (padSprintToggle) {
+      if (-gamepad.ly <= 0.35) {
+        padSprintToggle = false;
+        input.sprintHeld = false;
+      } else {
+        input.sprintHeld = true;
+      }
+    }
   }
 
-  // 手柄右摇杆 → 视角增量（弧度/帧）。灵敏度按是否开镜取基础值或开镜值。
+  // 始终奔跑（Always Sprint）：前进且非开镜/非按蹲时自动保持冲刺（键鼠 W 与手柄左摇杆通用）
+  if (settings.alwaysSprint) {
+    const sniperAds = !!(weapons && weapons.def && weapons.def.adsFov2 != null && weapons.adsT > 0.5);
+    const wantAuto = input.fwd > 0.35 && !input.adsHeld && !input.crouchHeld && !sniperAds;
+    if (wantAuto) {
+      input.sprintHeld = true;
+      autoSprintActive = true;
+    } else if (autoSprintActive) {
+      autoSprintActive = false;
+      input.sprintHeld = held('sprint') || padSprintToggle;
+    }
+  } else if (autoSprintActive) {
+    autoSprintActive = false;
+    input.sprintHeld = held('sprint') || padSprintToggle;
+  }
+
+  // 手柄右摇杆 → 视角增量（弧度/帧）。开镜取 padAdsSens，二段高倍狙击镜额外 ×0.45 控稳。
   if (padOn) {
     const adsNow = !!(weapons && weapons.adsT > 0.5);
-    const unit = adsNow ? settings.padAdsSens : settings.padSens;
+    let unit = adsNow ? settings.padAdsSens : settings.padSens;
+    if (adsNow && weapons && weapons.def && weapons.def.adsFov2 != null && weapons.scopeZoom === 2) {
+      unit *= 0.45;
+    }
     const rate = unit * PAD_DEG_PER_SEC * DEG2RAD * dt;
     let lookX = gamepad.rx * rate;
     let lookY = gamepad.ry * rate;
     if (settings.invertY) lookY = -lookY;
-    // 辅助瞄准：准心贴住目标时按固定系数降低转向速度（不开放给玩家，保证公平）
-    const aaW = padAimAssistWeight();
-    if (aaW > 0) {
-      const k = 1 - PAD_AIM_ASSIST * aaW;
+    // Apex PC 0.3 辅助瞄准：瞄准减速 + 0.3 旋转跟枪（player.yaw -= padLookX，故减 rotYaw/rotPitch）
+    const stickEngaged = Math.hypot(gamepad.lx, gamepad.ly) > 0.08
+      || Math.hypot(gamepad.rx, gamepad.ry) > 0.05;
+    const aa = computePadAimAssist(adsNow, stickEngaged);
+    if (aa.slow > 0) {
+      const k = 1 - aa.slow;
       lookX *= k;
       lookY *= k;
     }
+    lookX -= aa.rotYaw;
+    lookY -= aa.rotPitch;
     input.padLookX = lookX;
     input.padLookY = lookY;
   } else {
+    _aaTarget = null;
     input.padLookX = 0;
     input.padLookY = 0;
   }
@@ -748,7 +1007,7 @@ function frame(now) {
     player.update(dt, input);
     if (!player.dead) tactical.update(dt, input);
     if (!player.dead && player.pos.y < (world.killY ?? -30)) {
-      if (mp && mp.handlesRespawn) mp.onFellOutOfWorld();
+      if (mp && mp.handlesRespawn && mp.onFellOutOfWorld) mp.onFellOutOfWorld();
       else doRespawn();
     }
     weapons.update(dt, input);
@@ -791,6 +1050,9 @@ function frame(now) {
   input.zoomPressed = false;
   input.tacticalPressed = false;
   input.tacticalReleased = false;
+  input.lurchTicks = 0;
+  input.lurchFwd = 0;
+  input.lurchSide = 0;
 
   composer.render();
   if (window.__demoStats.frames % 30 === 0) hud.setNodeStats?.(renderer.info);
@@ -852,10 +1114,10 @@ if (AUTOSHOT) {
   }
   const tierParam = parseInt(params.get('tier') || '', 10);
   if (Number.isFinite(tierParam)) setTimeout(() => weapons._applyReactive(tierParam), 800);
-  // 机位：旧地图用固定构图；带 ?map= 的新地图用它自己的出生点，避免卡进几何里
-  const customMap = params.has('map');
+  // 机位：旧地图用固定构图；竞技场/雨夜港湾用各自出生点，避免卡进几何里
+  const customMap = params.has('map') || world.name === 'arena' || world.name === 'harbor';
   const shotSpawn = customMap
-    ? world.playerSpawn.clone().add(new THREE.Vector3(0, 1.2, 8))
+    ? world.playerSpawn.clone().add(new THREE.Vector3(0, 0.2, 0))
     : new THREE.Vector3(0, 2.7, 6.5);
   player.respawn(shotSpawn, customMap ? world.playerSpawnYaw : Math.PI);
   player.yaw = customMap ? world.playerSpawnYaw : 0;
@@ -894,10 +1156,13 @@ if (AUTOSHOT) {
       console.log('[assets] 程序化资产模式（未找到 assets/manifest.json）');
       return;
     }
+    initWeaponAssetManager(manifest);
     const applied = await applyUnpackedAssets({
       manifest, world, weapons, audio,
+      activeWeaponIds: desiredWeaponIds(),
       onStatus: (t) => hud.setLoadNote(t),
     });
+    await weaponAssetMgr?.sync(desiredWeaponIds());
     console.log('[assets] 解包资产已接管', JSON.stringify(applied));
     window.__appliedAssets = applied;
   });
@@ -910,9 +1175,18 @@ requestAnimationFrame(frame);
 // 调试接口（供自动化验收使用）
 window.__demo = {
   POSE: weapons.constructor.POSE,
+  WEAPONS,
   player, weapons, enemies, world, camera, scene, renderer, composer, physics, input, keys, hud, audio,
   start: startGame,
   setYaw: (y) => { player.yaw = y; },
+  setAds: (on) => { input.adsHeld = !!on; },
+  setFire: (on) => { input.fireHeld = !!on; },
+  selectWeapon: async (id) => {
+    if (!WEAPONS[id]) return weapons.current;
+    if (window.__ensureWeaponLoaded) await window.__ensureWeaponLoaded(id);
+    weapons.equip(id);
+    return weapons.current;
+  },
   fireOnce: () => {
     weapons.fireTimer = 0;
     weapons._fire();

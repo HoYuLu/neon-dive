@@ -1,6 +1,35 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 
+const TEX_KEYS = [
+  'map', 'normalMap', 'roughnessMap', 'metalnessMap', 'aoMap',
+  'emissiveMap', 'alphaMap', 'bumpMap', 'specularMap', 'envMap',
+];
+
+/** 递归释放任意 Object3D 的几何体、材质与贴图（供竞态丢弃的 GLTF 或卸载武器复用） */
+export function disposeObject3D(root, skipTextures = null) {
+  if (!root) return;
+  const mats = new Set();
+  const texs = new Set();
+  root.traverse((o) => {
+    if (o.geometry && typeof o.geometry.dispose === 'function') o.geometry.dispose();
+    if (o.material) {
+      if (Array.isArray(o.material)) o.material.forEach((m) => m && mats.add(m));
+      else mats.add(o.material);
+    }
+  });
+  for (const m of mats) {
+    for (const k of TEX_KEYS) {
+      const t = m[k];
+      if (t && typeof t.dispose === 'function' && (!skipTextures || !skipTextures.has(t))) {
+        texs.add(t);
+      }
+    }
+    if (typeof m.dispose === 'function') m.dispose();
+  }
+  for (const t of texs) t.dispose();
+}
+
 /**
  * 解包资源接入层。
  * 约定：assets/manifest.json 存在且格式正确时，真实（解包）资产接管程序化资产；
@@ -25,7 +54,7 @@ function loadTexture(loader, url) {
       (tex) => {
         tex.colorSpace = THREE.SRGBColorSpace;
         tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
-        tex.anisotropy = 8;
+        tex.anisotropy = 4;
         resolve(tex);
       },
       undefined,
@@ -41,10 +70,12 @@ function loadGLTF(loader, url) {
 }
 
 /**
- * 应用解包资产。返回已应用的清单（用于 HUD 显示）。
+ * 应用解包资产。
+ * 当传入 activeWeaponIds（例如当前携带的 2 主枪 + 1 近战）时，只按需加载这几把武器，
+ * 避免随武器库扩充而启动全量预载撑爆内存/显存；未传时保持加载全部（向后兼容）。
  */
-export async function applyUnpackedAssets({ manifest, world, weapons, audio, onStatus }) {
-  const applied = { textures: 0, models: 0, audio: 0, failed: [] };
+export async function applyUnpackedAssets({ manifest, world, weapons, audio, activeWeaponIds = null, onStatus }) {
+  const applied = { textures: 0, models: 0, audio: 0, failed: [], skippedWeapons: 0 };
   if (!manifest) return applied;
   const base = manifest.base || './assets/';
   const url = (p) => (p.startsWith('http') || p.startsWith('./') || p.startsWith('/') ? p : base + p);
@@ -65,28 +96,43 @@ export async function applyUnpackedAssets({ manifest, world, weapons, audio, onS
     if (Object.keys(loaded).length) world.applyUnpackedTextures(loaded);
   }
 
-  // ---- 枪模 / 角色模型 ----
+  // ---- 枪模 / 角色模型（按 activeWeaponIds 过滤，只并行加载当前携带的武器） ----
   if (manifest.models) {
+    const wantSet = Array.isArray(activeWeaponIds) && activeWeaponIds.length
+      ? new Set(activeWeaponIds)
+      : null;
+    const entries = [];
     for (const [key, p] of Object.entries(manifest.models)) {
-      onStatus?.(`载入解包模型 ${key}…`);
-      const gltf = await loadGLTF(gltfLoader, url(p));
-      if (!gltf) { applied.failed.push(p); continue; }
-      // 单个模型出问题不能拖垮整条清单：以前一次 ReferenceError 会让
-      // 后面的枪（含传家宝刀）永远等不到模型，表现成“isUnpacked 永远 false”
-      try {
-        if (key.startsWith('weapon_')) {
-          const id = key.replace('weapon_', '');
-          if (weapons.applyUnpackedModel(id, gltf)) applied.models++;
-          else applied.failed.push(p);
-        } else {
-          // 角色模型交给 enemy 外观覆盖钩子（当前 demo 使用程序化人形，保留接口）
-          applied.models++;
-          window.__unpackedCharacters = window.__unpackedCharacters || {};
-          window.__unpackedCharacters[key] = gltf;
+      if (wantSet && key.startsWith('weapon_')) {
+        const id = key.slice('weapon_'.length);
+        if (!wantSet.has(id)) {
+          applied.skippedWeapons++;
+          continue;
         }
-      } catch (err) {
-        applied.failed.push(p);
-        console.error('[assets] 模型接管失败', key, err && (err.stack || err.message));
+      }
+      entries.push([key, p]);
+    }
+    if (entries.length) {
+      onStatus?.(`按需载入 ${entries.length} 个解包模型…`);
+      const loaded = await Promise.all(
+        entries.map(async ([key, p]) => [key, p, await loadGLTF(gltfLoader, url(p))])
+      );
+      for (const [key, p, gltf] of loaded) {
+        if (!gltf) { applied.failed.push(p); continue; }
+        try {
+          if (key.startsWith('weapon_')) {
+            const id = key.slice('weapon_'.length);
+            if (weapons.applyUnpackedModel(id, gltf)) applied.models++;
+            else applied.failed.push(p);
+          } else {
+            applied.models++;
+            window.__unpackedCharacters = window.__unpackedCharacters || {};
+            window.__unpackedCharacters[key] = gltf;
+          }
+        } catch (err) {
+          applied.failed.push(p);
+          console.error('[assets] 模型接管失败', key, err && (err.stack || err.message));
+        }
       }
     }
   }
@@ -101,4 +147,97 @@ export async function applyUnpackedAssets({ manifest, world, weapons, audio, onS
     (applied.failed.length ? ` · 失败 ${applied.failed.length}` : '')
   );
   return applied;
+}
+
+/**
+ * 武器按需懒加载 + 自动卸载管理器：
+ * - 运行时内存中只保留当前携带的武器（通常 2 主枪 + 1 近战），切配枪/传家宝时异步加载新枪；
+ * - 卸载不再携带的旧枪并彻底 dispose 几何体/材质/贴图与 AnimationMixer；
+ * - 防竞态：快速连点换枪时，过期加载结果返回后直接 dispose 丢弃，不误挂载。
+ */
+export function createWeaponAssetManager({ manifest, weapons, onStatus, onModelReady, loader } = {}) {
+  const base = (manifest && manifest.base) || './assets/';
+  const resolveUrl = (p) => (p.startsWith('http') || p.startsWith('./') || p.startsWith('/') ? p : base + p);
+  const gltfLoader = loader || new GLTFLoader();
+  let desiredSet = new Set();
+  const inFlight = new Map();
+  let syncSeq = 0;
+
+  function loadOne(id, forceKeep = false) {
+    if (!manifest || !manifest.models) return Promise.resolve(false);
+    if (weapons.models && weapons.models[id] && weapons.models[id].userData?.isUnpacked) {
+      return Promise.resolve(true);
+    }
+    const rel = manifest.models[`weapon_${id}`];
+    if (!rel) return Promise.resolve(false);
+    if (inFlight.has(id)) return inFlight.get(id);
+
+    const p = loadGLTF(gltfLoader, resolveUrl(rel)).then((gltf) => {
+      inFlight.delete(id);
+      if (!gltf || !gltf.scene) return false;
+      // 竞态防护：下载期间玩家已切走这把枪，直接释放刚解析的 GLTF，不挂载到场景
+      if (!forceKeep && !desiredSet.has(id)) {
+        disposeObject3D(gltf.scene);
+        return false;
+      }
+      try {
+        const ok = weapons.applyUnpackedModel(id, gltf);
+        if (ok) onModelReady?.(id);
+        return ok;
+      } catch (err) {
+        console.error('[assets] 懒加载模型接管失败', id, err && (err.stack || err.message));
+        disposeObject3D(gltf.scene);
+        return false;
+      }
+    });
+    inFlight.set(id, p);
+    return p;
+  }
+
+  function unloadUnused() {
+    if (!weapons || !weapons.models || typeof weapons.unloadWeaponModel !== 'function') return 0;
+    let unloaded = 0;
+    for (const id of Object.keys(weapons.models)) {
+      if (desiredSet.has(id)) continue;
+      if (id === weapons.current) continue;
+      if (weapons.models[id]?.userData?.isUnpacked) {
+        if (weapons.unloadWeaponModel(id)) unloaded++;
+      }
+    }
+    return unloaded;
+  }
+
+  async function sync(weaponIds) {
+    if (!manifest || !manifest.models || !weapons) return { loaded: [], unloaded: 0 };
+    const seq = ++syncSeq;
+    desiredSet = new Set((weaponIds || []).filter(Boolean));
+    const missing = [...desiredSet].filter(
+      (id) => manifest.models[`weapon_${id}`] && !weapons.models?.[id]?.userData?.isUnpacked
+    );
+    if (missing.length) {
+      onStatus?.(`正在载入武器 ${missing.join(' / ')}…`);
+    }
+    const results = await Promise.all(missing.map(async (id) => [id, await loadOne(id, false)]));
+    // 只有最新一次 sync 负责收尾卸载与清提示，防止旧 sync 误清状态
+    if (seq !== syncSeq) return { loaded: [], unloaded: 0 };
+    const unloaded = unloadUnused();
+    if (missing.length) onStatus?.('');
+    return {
+      loaded: results.filter(([, ok]) => ok).map(([id]) => id),
+      unloaded,
+    };
+  }
+
+  async function ensureLoaded(id) {
+    if (!id) return false;
+    desiredSet.add(id);
+    return loadOne(id, true);
+  }
+
+  return {
+    sync,
+    ensureLoaded,
+    getDesired: () => [...desiredSet],
+    getInFlight: () => [...inFlight.keys()],
+  };
 }

@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { MOVE, COMBAT } from './config.js';
 import { PhysicsWorld } from './physics.js';
+import { slideMove } from './move-apex.js';
 
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 const lerp = (a, b, t) => a + (b - a) * t;
@@ -27,6 +28,8 @@ export class Player {
 
     // 钩索牵引期间禁用 WASD 主动加速（只保留重力/跳跃/钩索牵引）
     this.noAirControl = false;
+    // 钩锁钟摆侧倾（弧度，由 TacticalSystem 按切向摆荡速度更新）
+    this.grappleRoll = 0;
 
     this.state = STATE.AIR;
     this.onGround = false;
@@ -41,9 +44,16 @@ export class Player {
     this.slideTimer = 0;
     this.slideDir = new THREE.Vector3();
     this.slideCooldown = 0;
-    this.slideSpeed = 0;          // 本次滑铲的锁定速度（起滑时算出）
+    this.slideBoostCooldown = 0;  // Apex 1.5s 滑铲爆发冷却（防原地连蹲刷速）
+    this.slideBoostFrac = 0;      // 本次滑铲是否吃满爆发（传给 Apex 指数衰减公式）
+    this.slideSpeed = 0;          // 起滑瞬间峰值速度记录
+    this.slideGraceTimer = 0;     // 滑铲松蹲宽限期：防松蹲比按跳早几帧就被地面摩擦刹死
+    this.slideGraceSpeed = 0;
     this.airSpeedFloor = 0;
     this.tsCooldown = 0;
+    this.lurchTimer = 0;          // Apex 跳后 0.5s Lurch/TS 窗口
+    this._justLanded = false;     // 空中落地首帧标记：支持按住蹲落地无缝续滑铲
+    this._wasNoAirControl = false;
 
     this.wallTimer = 0;
     this.wallClimbTimer = 0;
@@ -68,6 +78,7 @@ export class Player {
     this.bobPhase = 0;
     this.bobAmount = 0;
     this.landKick = 0;
+    this.stepSmoothY = 0;
     this.shake = 0;
     /** 近战/命中带来的短促镜头冲击（弧度），独立于 shake 的平移抖动 */
     this.camKickX = 0;
@@ -81,6 +92,9 @@ export class Player {
 
     this.aabbMin = [0, 0, 0];
     this.aabbMax = [0, 0, 0];
+    this._qMove = [];
+    this._qStand = [];
+    this._qDown = [];
     this._lastSpawn = this.pos.clone();
     this._lastYaw = this.yaw;
   }
@@ -103,8 +117,15 @@ export class Player {
     this.viewHeight = MOVE.eyeStand;
     this.slideTimer = 0;
     this.slideCooldown = 0;
+    this.slideBoostCooldown = 0;
+    this.slideBoostFrac = 0;
     this.slideSpeed = 0;
+    this.slideGraceTimer = 0;
+    this.slideGraceSpeed = 0;
     this.airSpeedFloor = 0;
+    this.lurchTimer = 0;
+    this._justLanded = false;
+    this._wasNoAirControl = false;
     this.wallTimer = 0;
     this.wallClimbTimer = 0;
     this.wallNormal.set(0, 0, 0);
@@ -112,6 +133,8 @@ export class Player {
     this._lastSpawn.copy(spawn);
     this._lastYaw = yaw;
     this.noAirControl = false;
+    this.grappleRoll = 0;
+    this.stepSmoothY = 0;
   }
 
   get crouching() {
@@ -153,36 +176,64 @@ export class Player {
   }
 
   /**
-   * 台阶辅助：引擎的水平碰撞是硬阻挡，没有抬脚，0.5m 楼梯也会把人挡在外面。
-   * 移动前沿速度方向探一步；若前方地面只高出 stepUp 以内，就先把脚抬上去。
+   * 检查给定脚底高度 testY 在当前水平位置 (x, z) 是否完全不与任何实体碰撞盒重叠。
+   * 供水平轴内联抬脚使用：同时保证头顶净空与侧墙不穿模。
    */
-  _stepAssist(grounded) {
-    if (!grounded) return;
-    const sp = Math.hypot(this.vel.x, this.vel.z);
-    if (sp < 1.2) return;
-    const stepUp = this.physics.stepUp ?? 0.42;
-    const nx = this.vel.x / sp;
-    const nz = this.vel.z / sp;
-    const reach = MOVE.radius + 0.12;
-    const px = this.pos.x + nx * reach;
-    const pz = this.pos.z + nz * reach;
-    const fromY = this.pos.y + stepUp + 0.06;
-    const hit = this.physics.raycast([px, fromY, pz], [0, -1, 0], stepUp + 0.16, 'map');
-    if (!hit) return;
-    const top = fromY - hit.t;
-    if (top <= this.pos.y + 0.02 || top > this.pos.y + stepUp) return;
-    if (!this.physics.hasHeadroom({ x: this.pos.x, y: top + 0.002, z: this.pos.z },
-      this.height, MOVE.radius)) return;
-    this.pos.y = top + 0.002;
-    if (this.vel.y < 0) this.vel.y = 0;
+  _canStandAtY(testY, ignoreMap = false) {
+    const r = MOVE.radius;
+    const min = [this.pos.x - r, testY, this.pos.z - r];
+    const max = [this.pos.x + r, testY + this.height, this.pos.z + r];
+    const nearby = this.physics.queryXZ(min[0], min[2], max[0], max[2], this._qStand);
+    for (let i = 0; i < nearby.length; i++) {
+      const b = nearby[i];
+      if (ignoreMap && (b.tag === 'map' || b.tag === 'solid')) continue;
+      if (PhysicsWorld.overlaps(min, max, b)) return false;
+    }
+    return true;
   }
 
-  _moveAxis(axis, delta, ignoreMap = false) {
+  /**
+   * 下台阶顺滑贴地：从地面走/跑/滑铲跨下 ≤ stepUp 的台阶时直接贴合下一级，
+   * 避免每下一级都短暂离地→失速→重落顿挫。
+   */
+  _stepDown(wasGrounded, ignoreMap = false) {
+    if (!wasGrounded || this.onGround || this.vel.y > 0.1 || this.state === STATE.WALL || this.noAirControl) return;
+    const stepDown = Math.max(this.physics.stepUp ?? 0.55, 0.58) + 0.08;
+    const r = MOVE.radius;
+    const pMinX = this.pos.x - r;
+    const pMaxX = this.pos.x + r;
+    const pMinZ = this.pos.z - r;
+    const pMaxZ = this.pos.z + r;
+    let bestTop = -Infinity;
+    const nearby = this.physics.queryXZ(pMinX, pMinZ, pMaxX, pMaxZ, this._qDown);
+    for (let i = 0; i < nearby.length; i++) {
+      const b = nearby[i];
+      if (ignoreMap && (b.tag === 'map' || b.tag === 'solid')) continue;
+      if (pMaxX <= b.min[0] || pMinX >= b.max[0] || pMaxZ <= b.min[2] || pMinZ >= b.max[2]) continue;
+      const top = b.max[1];
+      if (top <= this.pos.y + 0.02 && top >= this.pos.y - stepDown && top > bestTop) {
+        bestTop = top;
+      }
+    }
+    if (bestTop > -Infinity && this._canStandAtY(bestTop + 0.001, ignoreMap)) {
+      const drop = this.pos.y - (bestTop + 0.001);
+      this.pos.y = bestTop + 0.001;
+      this.onGround = true;
+      if (this.vel.y < 0) this.vel.y = 0;
+      if (drop > 0.02) this.stepSmoothY = clamp(this.stepSmoothY + drop, -0.65, 0.65);
+    }
+  }
+
+  _moveAxis(axis, delta, ignoreMap = false, allowStep = false) {
     if (Math.abs(delta) < 1e-7) return;
     const idx = axis === 'x' ? 0 : axis === 'y' ? 1 : 2;
+    const stepUp = Math.max(this.physics.stepUp ?? 0.55, 0.58);
     this.pos[axis] += delta;
     let [min, max] = this._aabb();
-    for (const b of this.physics.boxes) {
+    const pad = Math.abs(delta) + 0.25;
+    const nearby = this.physics.queryXZ(min[0] - pad, min[2] - pad, max[0] + pad, max[2] + pad, this._qMove);
+    for (let i = 0; i < nearby.length; i++) {
+      const b = nearby[i];
       // 跑墙时只由可见网格约束；体素盒比墙面凸出 0.5~1.5m，继续挡人
       // 会把玩家挡在墙外、吸进墙里，或在垂直上墙时把玩家从盒顶压下去。
       if (ignoreMap && (b.tag === 'map' || b.tag === 'solid')) continue;
@@ -194,6 +245,28 @@ export class Player {
       if (axis === 'y' && delta < 0 && b.max[1] - this.pos.y > this.height + 0.1) {
         // 已经嵌进高盒（建筑填充盒）：不要瞬移到盒顶，交给 pushOutOfBoxes
         continue;
+      }
+      // 水平轴内联自动抬脚（Source Engine StepMove）：
+      // 遇到 ≤ stepUp 的台阶且抬脚后上方净空，直接丝滑抬升 pos.y 而不清零水平速度，
+      // 彻底消除上楼梯/矮坎时「一卡一卡」与掉速（斜走、横移、14m/s 滑铲均生效）；
+      // 空中跳上楼梯时脚尖蹭到 stair 台阶沿也平滑越过并保留起跳弧线。
+      const canAirStairClear = b.tag === 'stair' && this.state !== STATE.WALL && !this.noAirControl;
+      if (axis !== 'y' && (allowStep || canAirStairClear)) {
+        const stepH = b.max[1] - this.pos.y;
+        if (stepH > 0.001 && stepH <= stepUp) {
+          const targetY = b.max[1] + 0.002;
+          if (this._canStandAtY(targetY, ignoreMap)) {
+            const lift = targetY - this.pos.y;
+            this.pos.y = targetY;
+            if (allowStep || this.vel.y <= 0.5) {
+              this.onGround = true;
+              if (this.vel.y < 0) this.vel.y = 0;
+            }
+            this.stepSmoothY = clamp(this.stepSmoothY - lift, -0.65, 0.65);
+            [min, max] = this._aabb();
+            continue;
+          }
+        }
       }
       if (delta > 0) {
         this.pos[axis] -= max[idx] - b.min[idx] + 1e-4;
@@ -211,6 +284,11 @@ export class Player {
         }
       }
       this.vel[axis] = 0;
+      // 水平碰撞清零某轴速度后同步收窄 airSpeedFloor：
+      // 否则下一帧会把极小残余侧向速度（如 0.05 m/s）按原起跳速放大成 9.4~14 m/s 横向弹飞！
+      if (axis !== 'y' && this.airSpeedFloor > 0) {
+        this.airSpeedFloor = Math.min(this.airSpeedFloor, Math.hypot(this.vel.x, this.vel.z));
+      }
       [min, max] = this._aabb();
     }
   }
@@ -380,6 +458,7 @@ export class Player {
     this.vel.z = tangent.z * speed + n.z * MOVE.wallJumpOut;
     this.vel.y = MOVE.wallJumpUp;
     this.airSpeedFloor = Math.max(this.airSpeedFloor, Math.hypot(this.vel.x, this.vel.z));
+    this.lurchTimer = MOVE.lurchWindow ?? 0.50;
     this.state = STATE.AIR;
     this.wallCooldown = MOVE.wallReattachDelay;
     this._exitWall();
@@ -404,6 +483,7 @@ export class Player {
     this.camKickZ = damp(this.camKickZ, 0, 16, dt);
 
     // ---- 视角 ----
+    const prevYaw = this.yaw;
     const sens = MOVE.viewSens * this.sensScale;
     this.yaw -= input.mouseDX * sens;
     this.pitch -= input.mouseDY * sens;
@@ -412,6 +492,7 @@ export class Player {
     if (input.padLookX) this.yaw -= input.padLookX;
     if (input.padLookY) this.pitch -= input.padLookY;
     this.pitch = clamp(this.pitch, -1.48, 1.48);
+    const dYaw = this.yaw - prevYaw;
 
     // ---- 期望方向 ----
     const sin = Math.sin(this.yaw), cos = Math.cos(this.yaw);
@@ -429,45 +510,74 @@ export class Player {
     this.jumpCooldown = Math.max(0, this.jumpCooldown - dt);
     this.wallCooldown = Math.max(0, this.wallCooldown - dt);
     this.slideCooldown = Math.max(0, this.slideCooldown - dt);
+    this.slideBoostCooldown = Math.max(0, this.slideBoostCooldown - dt);
+    this.slideGraceTimer = Math.max(0, this.slideGraceTimer - dt);
     this.tsCooldown = Math.max(0, this.tsCooldown - dt);
+    this.lurchTimer = Math.max(0, this.lurchTimer - dt);
+    // 钩锁脱钩进入自由飞行瞬间：开放 Lurch/TS 窗口并锁定当前高速下限
+    if (this._wasNoAirControl && !this.noAirControl && !this.onGround) {
+      this.lurchTimer = Math.max(this.lurchTimer, MOVE.lurchWindow ?? 0.50);
+      this.airSpeedFloor = Math.max(this.airSpeedFloor, Math.hypot(this.vel.x, this.vel.z));
+    }
+    this._wasNoAirControl = !!this.noAirControl;
     if (input.jumpPressed) this.jumpBuffer = MOVE.jumpBuffer;
     if (this.onGround) this.coyote = MOVE.coyoteTime;
     else this.coyote = Math.max(0, this.coyote - dt);
 
     this.horizontalSpeed = Math.hypot(this.vel.x, this.vel.z);
 
-    // ---- 滑铲触发 ----
-    // 门槛：水平速度必须超过 sprintSpeed × 0.75（9.4 × 0.75 = 7.05）。
-    // 没到这个速度只走普通下蹲，不会起滑。
+    // ---- Apex 滑铲触发（起滑瞬间爆发加速 + 1.5s 爆发冷却；保留钩锁等更高初速；支持空中按蹲落地无缝续滑） ----
     const slideThreshold = MOVE.sprintSpeed * (MOVE.slideMinSpeedRatio ?? 0.75);
-    if (input.crouchPressed && this.onGround && this.state !== STATE.SLIDE
+    const wantLandSlide = this._justLanded && !!input.crouchHeld;
+    this._justLanded = false;
+    if ((input.crouchPressed || wantLandSlide) && this.onGround && this.state !== STATE.SLIDE
         && this.slideCooldown <= 0 && this.horizontalSpeed > slideThreshold) {
       this.state = STATE.SLIDE;
       this.slideTimer = 0;
+      this.slideGraceTimer = 0;
+      this.slideGraceSpeed = 0;
       const startSp = this.horizontalSpeed;
       const dir = startSp > 0.4
         ? new THREE.Vector3(this.vel.x, 0, this.vel.z).normalize()
         : wishDir.clone();
-      // 滑铲速度 = 起滑瞬间速度 × 1.5，记录下来给锁定段逐帧拉回用
-      this.slideSpeed = startSp * (MOVE.slideSpeedMul ?? 1.5);
-      this.vel.x = dir.x * this.slideSpeed;
-      this.vel.z = dir.z * this.slideSpeed;
+      const canBoost = this.slideBoostCooldown <= 0;
+      const adsMul = this.adsMoveScale ?? 1;
+      const boostCap = (MOVE.slideBoostCap ?? 14.4) * adsMul;
+      const boostAdd = (MOVE.slideBoostAdd ?? 4.8) * adsMul;
+      // Apex 规则：正常冲刺起滑叠加爆发直达峰值；若初速已高于爆发上限（如钩锁落地 20m/s），原样保留不削速
+      let targetSp = startSp;
+      if (canBoost) {
+        targetSp = startSp >= boostCap ? startSp : Math.min(boostCap, startSp + boostAdd);
+        this.slideBoostCooldown = MOVE.slideBoostCooldown ?? 1.5;
+        this.slideBoostFrac = 1;
+      } else {
+        this.slideBoostFrac = 0;
+      }
+      this.slideSpeed = targetSp;
+      this.vel.x = dir.x * targetSp;
+      this.vel.z = dir.z * targetSp;
       this.slideDir.copy(dir);
       this.events.onSlideStart?.(startSp);
     }
 
-    // ---- 着地/离地状态 ----
+    // ---- 着地/离地状态（Apex 滑铲随时可松蹲取消，并给滑铲跳保留 0.14s 动量宽限） ----
     if (this.state === STATE.SLIDE) {
       this.slideTimer += dt;
-      // 进入滑铲后的前 1s：松不松蹲键都不结束，保证 14m/s 的完整停留段
-      const canRelease = this.slideTimer >= (MOVE.slideReleaseLock ?? 1.0);
-      if (this.slideTimer > MOVE.slideDuration || (canRelease && !input.crouchHeld) || this.horizontalSpeed < 2.2) {
+      const stopSp = MOVE.slideStopSpeed ?? 4.8;
+      // 本帧已按下跳跃（jumpBuffer > 0）时别先退回 GROUND 吃地面摩擦，留给下方滑铲跳以 100% 满速腾空
+      if (this.jumpBuffer <= 0 && (this.slideTimer > MOVE.slideDuration || !input.crouchHeld || this.horizontalSpeed < stopSp)) {
         if (this.physics.hasHeadroom(this.pos, MOVE.heightStand, MOVE.radius)) {
-          // 起身后保留大部分动量，而不是被地面摩擦瞬间吃掉
-          const keep = MOVE.slideExitSpeed;
-          this.vel.x *= keep;
-          this.vel.z *= keep;
-          this.slideCooldown = MOVE.slideCooldown ?? 0.5;
+          const earlyRelease = !input.crouchHeld && this.horizontalSpeed >= stopSp && this.slideTimer <= MOVE.slideDuration;
+          if (earlyRelease) {
+            // 玩家主动松蹲准备起跳：不扣 0.96，开 0.14s 滑铲跳宽限期避免被地面摩擦瞬间刹死
+            this.slideGraceTimer = MOVE.slideJumpGrace ?? 0.14;
+            this.slideGraceSpeed = this.horizontalSpeed;
+          } else {
+            const keep = MOVE.slideExitSpeed ?? 0.96;
+            this.vel.x *= keep;
+            this.vel.z *= keep;
+          }
+          this.slideCooldown = MOVE.slideCooldown ?? 0.25;
           this.state = this.onGround ? STATE.GROUND : STATE.AIR;
           this.events.onSlideEnd?.();
         }
@@ -501,26 +611,59 @@ export class Player {
       }
     }
 
-    // ---- Apex 式 tap-strafe：空中把速度方向折向输入，保留速度大小 ----
-    if (!this.onGround && this.state === STATE.AIR && this.tsCooldown <= 0 && wishLen > 0.55) {
+    // ---- Apex 原版 TS（Tap-Strafe / Lurch）：跳后 0.5s 内滚轮 W / 点按方向 / 甩视角严格不掉速转向 ----
+    if (!this.onGround && this.state === STATE.AIR && !this.noAirControl) {
       const sp = Math.hypot(this.vel.x, this.vel.z);
-      if (sp > MOVE.tsMinSpeed) {
-        const cur = Math.atan2(this.vel.x, this.vel.z);
-        const want = Math.atan2(wishDir.x, wishDir.z);
-        let diff = ((want - cur + Math.PI * 3) % (Math.PI * 2)) - Math.PI;
-        if (Math.abs(diff) > 0.45) {
-          const turn = clamp(diff, -MOVE.tsMaxTurn, MOVE.tsMaxTurn) * MOVE.tsStrength;
-          const na = cur + turn;
-          // 旋转跳加速：转向的同时给速度增益，转角越大收益越高。
-          // 0.13s 冷却下连续甩视角可累积，上限 tsMaxSpeed。
-          const gain = MOVE.tsSpeedGain ?? 1;
-          const strength = Math.min(1, Math.abs(turn) / MOVE.tsMaxTurn);
-          let nsp = sp * (1 + (gain - 1) * strength);
-          if (MOVE.tsMaxSpeed > 0) nsp = Math.min(nsp, MOVE.tsMaxSpeed);
-          this.vel.x = Math.sin(na) * nsp;
-          this.vel.z = Math.cos(na) * nsp;
-          this.tsCooldown = MOVE.tsCooldown;
-          this.events.onTapStrafe?.(diff);
+      if (sp > (MOVE.tsMinSpeed ?? 3.5)) {
+        let turnedTotal = 0;
+        const lurchTicks = input.lurchTicks || 0;
+        // 1) 真实 Apex Lurch：滚轮 W（WheelUp）或空中点按方向键，在 0.5s 窗口内把速度折向脉冲自身方向（如纯前向），模长严格不变
+        if (lurchTicks > 0 && this.lurchTimer > 0) {
+          const lf = input.lurchFwd || 0;
+          const ls = input.lurchSide || 0;
+          let lx = -sin * lf + cos * ls;
+          let lz = -cos * lf - sin * ls;
+          const lm = Math.hypot(lx, lz);
+          if (lm > 1e-4) { lx /= lm; lz /= lm; }
+          else { lx = -sin; lz = -cos; }
+          const win = Math.max(0.05, MOVE.lurchWindow ?? 0.50);
+          const winFrac = clamp(this.lurchTimer / win, 0, 1);
+          const lurchScale = 0.45 + 0.55 * Math.sqrt(winFrac);
+          const maxTick = MOVE.lurchMaxTurnPerTick ?? 0.44;
+          const tickStr = MOVE.lurchTickStrength ?? 0.68;
+          const ticks = Math.min(lurchTicks, 6);
+          const want = Math.atan2(lx, lz);
+          let cur = Math.atan2(this.vel.x, this.vel.z);
+          for (let i = 0; i < ticks; i++) {
+            const diff = ((want - cur + Math.PI * 3) % (Math.PI * 2)) - Math.PI;
+            if (Math.abs(diff) < 1e-4) break;
+            const step = clamp(diff, -maxTick, maxTick) * tickStr * lurchScale;
+            cur += step;
+            turnedTotal += step;
+          }
+          if (Math.abs(turnedTotal) > 1e-4) {
+            this.vel.x = Math.sin(cur) * sp;
+            this.vel.z = Math.cos(cur) * sp;
+            this.airSpeedFloor = Math.max(this.airSpeedFloor, sp);
+            this.events.onTapStrafe?.(turnedTotal);
+          }
+        }
+        // 2) 空中甩视角跟转（未触发 Lurch 脉冲的帧：按 A/D/W 顺着鼠标/手柄转向扫动）：窗口内高跟手 TS，窗口外丝滑旋转跳，严格不掉速
+        if (!turnedTotal && wishLen > 0.1 && Math.abs(dYaw) > 1e-4) {
+          const cur = Math.atan2(this.vel.x, this.vel.z);
+          const want = Math.atan2(wishDir.x, wishDir.z);
+          const diff = ((want - cur + Math.PI * 3) % (Math.PI * 2)) - Math.PI;
+          if (dYaw * diff > 0) {
+            const follow = this.lurchTimer > 0
+              ? (MOVE.tsAirSweepFollow ?? 0.92)
+              : (MOVE.tsAirStrafeFollow ?? 0.52);
+            const step = Math.min(Math.abs(diff), Math.abs(dYaw) * follow) * Math.sign(diff);
+            const na = cur + step;
+            this.vel.x = Math.sin(na) * sp;
+            this.vel.z = Math.cos(na) * sp;
+            this.airSpeedFloor = Math.max(this.airSpeedFloor, sp);
+            this.events.onTapStrafe?.(step);
+          }
         }
       }
     }
@@ -537,59 +680,66 @@ export class Player {
     switch (this.state) {
       case STATE.GROUND: {
         if (!this.onGround) { this.state = STATE.AIR; break; }
-        const crouchMove = input.crouchHeld || this.crouching;
+        // 缓冲连跳（B-Hop）或即将起跳帧跳过地面摩擦，避免落地一跳就被 groundFriction 削掉 1~2 m/s
+        const willJumpNow = this.jumpBuffer > 0 && this.jumpCooldown <= 0;
+        // 滑铲刚松蹲的 0.14s 宽限期内且未反向急刹：沿用轻滑铲减速而非高地面摩擦，保证松蹲→起跳不失速
+        const inSlideGrace = this.slideGraceTimer > 0
+          && (wishLen < 0.01 || (this.vel.x * wishDir.x + this.vel.z * wishDir.z) >= -0.1);
+        // 只有真的按住蹲或被低矮天花板卡头才按蹲走限速；不再因 height 站起阻尼误降为 4.96 m/s
+        const crouchMove = !!input.crouchHeld || !this.physics.hasHeadroom(this.pos, MOVE.heightStand, MOVE.radius);
         const adsMove = this.adsMoveScale ?? 1;
         const targetSpeed = (crouchMove
           ? MOVE.runSpeed * MOVE.crouchSpeedScale
           : (input.sprintHeld ? MOVE.sprintSpeed : MOVE.runSpeed)) * (this.speedScale || 1) * adsMove;
-        // 松手不再额外保留“滑行惯性”，统一用完整地面摩擦；
-        // 空中的 tap-strafe / 旋转跳加速仍走 AIR 分支，不受这里影响。
-        this._friction(MOVE.groundFriction, dt);
-        if (!this.noAirControl && wishLen > 0.01) {
-          // 加速度由「目标速度 / 期望加速时间」反算：
-          // 走 6.2 → 12.4 m/s²，跑 9.4 → 18.8 m/s²，两者都是 0.5 秒达到满速。
-          const accel = MOVE.accelTime > 0
-            ? targetSpeed / MOVE.accelTime
-            : MOVE.groundAccel;
-          this._accelerate(wishDir, targetSpeed, accel, dt);
+        if (willJumpNow) {
+          // 留给下方跳跃以 100% 满速离地
+        } else if (inSlideGrace) {
+          const sp = Math.hypot(this.vel.x, this.vel.z);
+          if (sp > 1e-4) {
+            const dec = (MOVE.slideDecel ?? 3.55) * dt;
+            const nsp = Math.max(0, sp - dec) / sp;
+            this.vel.x *= nsp;
+            this.vel.z *= nsp;
+          }
+        } else {
+          this._friction(MOVE.groundFriction, dt);
+          if (!this.noAirControl && wishLen > 0.01) {
+            // 加速度由「目标速度 / 期望加速时间」反算：
+            // 走 6.2 → 12.4 m/s²，跑 9.4 → 18.8 m/s²，两者都是 0.5 秒达到满速。
+            const accel = MOVE.accelTime > 0
+              ? targetSpeed / MOVE.accelTime
+              : MOVE.groundAccel;
+            this._accelerate(wishDir, targetSpeed, accel, dt);
+          }
         }
         break;
       }
       case STATE.SLIDE: {
-        const st = this.slideTimer;
-        if (st < MOVE.slideHoldTime) {
-          // 前 1s 锁定 14m/s：可转向，但不掉速
-          if (!this.noAirControl && wishLen > 0.01) {
-            this.vel.x += wishDir.x * MOVE.slideSteer * dt;
-            this.vel.z += wishDir.z * MOVE.slideSteer * dt;
-          }
-          const sp = Math.hypot(this.vel.x, this.vel.z);
-          if (sp > 1e-4) {
-            // 开镜时滑铲速度也吃 ADS 移速倍率。基准用起滑时算出的 this.slideSpeed
-            // （= 起滑瞬间速度 × 1.5），而不是固定值。
-            const holdSp = (this.slideSpeed ?? MOVE.slideHoldSpeed) * (this.adsMoveScale ?? 1);
-            const k = holdSp / sp;
-            this.vel.x *= k;
-            this.vel.z *= k;
-          }
-        } else {
-          // 1s 后缓慢降速：0.45 起，随滑行时间小幅增加
-          let decay = MOVE.slideFriction + (st - MOVE.slideHoldTime) * 0.35;
-          if (wishLen < 0.01) decay *= 0.7;
-          this._friction(decay, dt);
-          if (!this.noAirControl && wishLen > 0.01) {
-            this.vel.x += wishDir.x * MOVE.slideSteer * dt;
-            this.vel.z += wishDir.z * MOVE.slideSteer * dt;
-            const sp = Math.hypot(this.vel.x, this.vel.z);
-            const cap = MOVE.sprintSpeed * 1.62;
-            if (sp > cap) {
-              this.vel.x *= cap / sp;
-              this.vel.z *= cap / sp;
-            }
-          }
+        // Apex 原版滑铲速度曲线（move-apex.js slideMove：线性减速 + 指数衰减 + 横向微调）
+        const adsDrag = this.adsMoveScale != null && this.adsMoveScale < 0.99
+          ? (1 + (1 - this.adsMoveScale) * 1.2)
+          : 1;
+        const slideCfg = {
+          decel: (MOVE.slideDecel ?? 3.07) * adsDrag,
+          stopDecel: MOVE.slideStopDecel ?? 11.57,
+          accel: MOVE.slideSteer ?? 3.62,
+          stopSpeed: MOVE.slideStopSpeed ?? 4.8,
+          decay: MOVE.slideDecay ?? 0.88,
+          boost: this.slideBoostFrac || 0,
+        };
+        // 起跳缓冲帧不因同帧松蹲或提前转视角准备 TS 而触发 stopDecel 急刹
+        const jumpPending = this.jumpBuffer > 0 && this.jumpCooldown <= 0;
+        const wish2 = (!this.noAirControl && !jumpPending && wishLen > 0.01) ? { x: wishDir.x, z: wishDir.z } : null;
+        const res = slideMove({ x: this.vel.x, z: this.vel.z }, wish2, slideCfg, dt, !!input.crouchHeld || jumpPending);
+        this.vel.x = res.x;
+        this.vel.z = res.z;
+        if (res.ended && this.physics.hasHeadroom(this.pos, MOVE.heightStand, MOVE.radius)) {
+          this.slideCooldown = MOVE.slideCooldown ?? 0.25;
+          this.state = this.onGround ? STATE.GROUND : STATE.AIR;
+          this.events.onSlideEnd?.();
         }
         if (!this.onGround) {
-          this.slideCooldown = MOVE.slideCooldown ?? 0.5;
+          this.slideCooldown = MOVE.slideCooldown ?? 0.25;
           this.state = STATE.AIR;
         }
         break;
@@ -642,7 +792,7 @@ export class Player {
           const ct = new THREE.Vector3(this.vel.x, 0, this.vel.z);
           const calong = ct.dot(n);
           ct.addScaledVector(n, -calong);
-          if (ct.lengthSq() > 1e-4) ct.normalize(); else ct.set(-n.z, 0, n.x);
+          if (ct.lengthSq() > 1e-4) ct.normalize(); else ct.set(0, 0, 0);
           const ts = Math.min(Math.hypot(this.vel.x, this.vel.z), MOVE.sprintSpeed) * 0.55;
           this.vel.x = ct.x * ts - n.x * 0.6;
           this.vel.z = ct.z * ts - n.z * 0.6;
@@ -708,8 +858,22 @@ export class Player {
         this.jumpBuffer = 0;
         this.jumpCooldown = MOVE.jumpCooldown;
         this.coyote = 0;
-        if (this.state === STATE.SLIDE) this.slideCooldown = MOVE.slideCooldown ?? 0.5;
+        const fromSlide = this.state === STATE.SLIDE || this.slideGraceTimer > 0;
+        if (this.state === STATE.SLIDE) this.slideCooldown = MOVE.slideCooldown ?? 0.25;
+        // 滑铲松蹲宽限期内起跳：补回松蹲间隙损失的微末速度，确保滑铲跳满速腾空
+        if (this.slideGraceTimer > 0 && this.slideGraceSpeed > 0) {
+          const curSp = Math.hypot(this.vel.x, this.vel.z);
+          const wantSp = this.slideGraceSpeed * 0.98;
+          if (curSp > 0.1 && curSp < wantSp) {
+            const k = wantSp / curSp;
+            this.vel.x *= k;
+            this.vel.z *= k;
+          }
+        }
+        this.slideGraceTimer = 0;
+        this.slideGraceSpeed = 0;
         this.airSpeedFloor = Math.max(this.airSpeedFloor, Math.hypot(this.vel.x, this.vel.z));
+        this.lurchTimer = MOVE.lurchWindow ?? 0.50;
         // 钩索牵引中（noAirControl）按跳 = **撑杆跳**：在挂钩弹射的基础上再叠加起跳速度，
         // 8 秒教学 BV1rTXoBbEU7 的「听到咔嚓一声就按空格」说的就是这个。
         // 叠加而不是取 max，撑杆跳才有爆发力；按慢了人已经离地，走下面的二段跳分支，
@@ -722,12 +886,14 @@ export class Player {
         this.state = STATE.AIR;
         this.jumpCount = 1;
         this.audio.jump();
+        if (fromSlide) this.events.onSlideJump?.();
         this.events.onJump?.(1);
       } else if (this.jumpCount < 2) {
         this.jumpBuffer = 0;
         this.jumpCooldown = MOVE.jumpCooldown;
         this.vel.y = MOVE.doubleJumpVel;
         this.airSpeedFloor = Math.max(this.airSpeedFloor, Math.hypot(this.vel.x, this.vel.z));
+        this.lurchTimer = MOVE.lurchWindow ?? 0.50;
         this.jumpCount = 2;
         this.audio.jump();
         this.events.onJump?.(2);
@@ -774,21 +940,23 @@ export class Player {
     else if (this.physics.hasHeadroom(this.pos, targetH, MOVE.radius)) this.height = damp(this.height, targetH, 14, dt);
 
     // ---- 位移积分 ----
-    const wasGrounded = this.onGround || this.state === STATE.GROUND;
+    const wasGrounded = this.onGround || this.state === STATE.GROUND || this.state === STATE.SLIDE;
+    const allowStep = (wasGrounded || this.coyote > 0) && this.state !== STATE.WALL && !this.noAirControl;
     this.onGround = false;
     // 普通状态：若已经被挤进建筑填充盒，先水平推出，避免下面 y 轴瞬移到楼顶
     if (!this.physics.legacy && this.state !== STATE.WALL) this._fixEmbedded();
-    this._stepAssist(wasGrounded);   // 台阶抬脚
     // 只有贴可见网格墙时才忽略体素盒；栏杆/矮墙仍走普通 AABB 阻挡
     const ignoreMap = !this.physics.legacy && this.state === STATE.WALL && this._wallMesh;
     const maxDisp = Math.max(Math.abs(this.vel.x), Math.abs(this.vel.y), Math.abs(this.vel.z)) * dt;
     const steps = clamp(Math.ceil(maxDisp / 0.16), 1, 8);
     const sdt = dt / steps;
     for (let i = 0; i < steps; i++) {
-      this._moveAxis('y', this.vel.y * sdt, ignoreMap);
-      this._moveAxis('x', this.vel.x * sdt, ignoreMap);
-      this._moveAxis('z', this.vel.z * sdt, ignoreMap);
+      this._moveAxis('y', this.vel.y * sdt, ignoreMap, false);
+      const stepNow = allowStep || this.onGround;
+      this._moveAxis('x', this.vel.x * sdt, ignoreMap, stepNow);
+      this._moveAxis('z', this.vel.z * sdt, ignoreMap, stepNow);
     }
+    this._stepDown(wasGrounded, ignoreMap);
 
     // ---- 环形地图：位置折回另一侧，相机/视口不重置 ----
     this.physics.wrapPosition?.(this.pos);
@@ -838,6 +1006,7 @@ export class Player {
       this.airSpeedFloor = 0;
       if (this.state === STATE.AIR) {
         this.state = STATE.GROUND;
+        this._justLanded = true;
         this.events.onLand?.(this.horizontalSpeed);
       }
       if (this.state === STATE.WALL) {
@@ -870,23 +1039,18 @@ export class Player {
   }
 
   _applyCamera(dt, input = {}) {
-    // FOV：基础 + 速度；钩索牵引期间不做速度 FOV（视角不畸变）
+    // FOV 固定为用户设定的 fovBase，不随速度/冲刺/滑铲/跑墙/钩锁动态变化（仅开镜由 weapons.js 缩放）
     const grappling = !!this.noAirControl;
-    const speedBonus = grappling
-      ? 0
-      : Math.max(0, this.horizontalSpeed - MOVE.runSpeed) * MOVE.fovSpeedGain * 1.6;
-    let target = this.fovBase + speedBonus;
-    if (this.state === STATE.SLIDE) target = Math.max(target, MOVE.fovSlide);
-    if (this.state === STATE.WALL) target = Math.max(target, MOVE.fovSprint + 4);
-    this.fovTarget = target;
-    this.fov = damp(this.fov, this.fovTarget, 7, dt);
+    this.fovTarget = this.fovBase;
+    this.fov = this.fovBase;
 
-    // 相机 roll（牵引期间也不跟随 A/D 侧倾）
+    // 相机 roll（牵引期间随钟摆切向速度自然倾斜 ±6.5°）
     let targetRoll = 0;
     const DEG = Math.PI / 180;
     if (this.state === STATE.WALL) targetRoll = -this.wallSide * MOVE.camRollWall * DEG;
     if (this.state === STATE.SLIDE) targetRoll = (input.side || 0) * -MOVE.camRollSlide * DEG * 0.6;
-    if (!grappling) targetRoll += (input.side || 0) * -MOVE.camRollStrafe * DEG;
+    if (grappling) targetRoll += this.grappleRoll || 0;
+    else targetRoll += (input.side || 0) * -MOVE.camRollStrafe * DEG;
     this.roll = damp(this.roll, targetRoll, 8, dt);
 
     // 头部 bob
@@ -897,10 +1061,11 @@ export class Player {
     const bobY = Math.sin(this.bobPhase * 2) * 0.026 * this.bobAmount;
     const bobX = Math.cos(this.bobPhase) * 0.022 * this.bobAmount;
 
-    // 视高平滑
+    // 视高平滑（含上下台阶平滑补偿，彻底消除楼梯逐级跳变感）
     const targetEye = this.state === STATE.SLIDE || this.crouching ? MOVE.eyeCrouch : MOVE.eyeStand;
     this.viewHeight = damp(this.viewHeight, targetEye, 12, dt);
     this.landKick = damp(this.landKick, 0, 9, dt);
+    this.stepSmoothY = damp(this.stepSmoothY, 0, 22, dt);
 
     const shakeAmt = this.shake * 0.035;
     const sx = (Math.random() - 0.5) * shakeAmt;
@@ -908,7 +1073,7 @@ export class Player {
 
     this.camera.position.set(
       this.pos.x + bobX + sx,
-      this.pos.y + this.viewHeight + bobY - this.landKick * 0.22 + sy,
+      this.pos.y + this.viewHeight + this.stepSmoothY + bobY - this.landKick * 0.22 + sy,
       this.pos.z
     );
     this.camera.rotation.order = 'YXZ';
