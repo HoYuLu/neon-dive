@@ -34,6 +34,8 @@ node tools/pack.mjs              # 产出 ~96 MB 的 tar.gz
 scp cyberfps-mp-deploy-*.tar.gz root@服务器IP:/tmp/
 ```
 
+不想自己打包，直接从 [Releases](https://github.com/HoYuLu/neon-dive/releases) 下现成的离线包。
+
 完整流程（含云防火墙、更新版本、排错）见 **[DEPLOY.md](DEPLOY.md)**。
 
 **桌面版（Windows x64 免安装）**

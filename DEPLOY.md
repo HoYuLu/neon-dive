@@ -56,7 +56,9 @@ node tools/pack.mjs /path/to/out       # 指定输出目录
 
 打包自动排除 `.git/`、`node_modules/`、`tools/`（开发调试脚本）和历史压缩包。
 
-> 也可以从 [GitHub Releases](../../releases) 直接下载现成的包，不用自己打。
+> **不想自己打包？** 直接下载现成的：
+> [github.com/HoYuLu/neon-dive/releases](https://github.com/HoYuLu/neon-dive/releases)
+> 找 `cyberfps-mp-deploy-v*.tar.gz` 那个附件，约 96 MB。
 
 ---
 
